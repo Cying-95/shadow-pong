@@ -194,7 +194,7 @@ const ball = { x: 400, y: 480, vx: 0, vy: 0, trail: [], rot: 0, spin: 0 };
 const game = {
   mode: 'demo', input: 'none', difficulty: 1, state: 'serve', server: 0, serveTimer: 0, serveSpot: { x: 400, y: 480 },
   lastHitter: -1, bounces: [0, 0], netTouched: false, pointTimer: 0, rally: 0, rallyTime: 0, longest: 0,
-  paused: false, time: 0, shake: 0, msg: null, floats: [], particles: [], log: [], showPanel: true, numHands: 0,
+  paused: false, time: 0, shake: 0, msg: null, floats: [], particles: [], log: [], showPanel: true, numPlayers: 0, trackStats: { frames: 0, found: 0 },
   mirror: true, camChoice: localStorage.getItem('sp-cam') || 'default',
 };
 // deviceId -> true (color) / false (grey: depth or IR stream). Depth cameras like RealSense expose several
@@ -492,21 +492,35 @@ function update(dt, now) {
   ball.trail.push({ x: ball.x, y: ball.y }); if (ball.trail.length > 9) ball.trail.shift();
 }
 
-// ---------- Hand tracking ----------
+// ---------- Camera & tracking ----------
 const video = $('cam');
-let landmarker = null, stream = null, lastVT = -1, inferMs = 0, lastRes = null, trackCount = 0, trackHz = 0;
+let handLm = null, poseLm = null, stream = null, lastVT = -1, inferMs = 0, trackCount = 0, trackHz = 0, frameNo = 0, needTap = false;
+let lastHands = [], lastPoses = [], lastCands = [], handsFresh = false;
+const UA = navigator.userAgent;
+const IN_APP = /MicroMessenger/i.test(UA) ? '微信' : /xhsdiscover|XiaoHongShu/i.test(UA) ? '小红书' : /\bQQ\//.test(UA) ? 'QQ'
+  : /Weibo/i.test(UA) ? '微博' : /DingTalk/i.test(UA) ? '钉钉' : /aweme|Douyin|BytedanceWebview/i.test(UA) ? '抖音' : /Lark|Feishu/i.test(UA) ? '飞书' : '';
+const IS_IOS = /iPhone|iPad|iPod/.test(UA) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+const isTouch = matchMedia('(pointer:coarse)').matches || 'ontouchstart' in window;
 
 // Heavy assets come from jsDelivr first: it serves them brotli-compressed (wasm 9.4MB -> 2MB) and is far
 // faster than GitHub Pages from mainland China. Each source is abandoned if it stalls, then the next is tried.
 const TV = '0.10.14';
-const MODEL_REV = '7a9512dd48e406ef2a1d27531876ba75cc4acb36';
+const REV = '2270359891a5deec7d1db4b8d814e29ded0a8ce5';
+// Phones get the lighter pose model; desktops get the full one, which held on to gloved hands slightly better.
+const POSE_MODEL = isTouch ? 'pose_landmarker_lite' : 'pose_landmarker_full';
+const modelSources = (name) => [
+  `https://cdn.jsdelivr.net/gh/fruitrabbit/shadow-pong@${REV}/models/${name}.task`,
+  `https://fastly.jsdelivr.net/gh/fruitrabbit/shadow-pong@${REV}/models/${name}.task`,
+  new URL(`./models/${name}.task`, import.meta.url).href,
+];
 const SOURCES = {
   wasm: [`https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@${TV}/wasm`, `https://fastly.jsdelivr.net/npm/@mediapipe/tasks-vision@${TV}/wasm`, `https://unpkg.com/@mediapipe/tasks-vision@${TV}/wasm`, new URL('./vendor/wasm', import.meta.url).href],
-  model: [`https://cdn.jsdelivr.net/gh/fruitrabbit/shadow-pong@${MODEL_REV}/models/hand_landmarker.task`, `https://fastly.jsdelivr.net/gh/fruitrabbit/shadow-pong@${MODEL_REV}/models/hand_landmarker.task`, new URL('./models/hand_landmarker.task', import.meta.url).href],
+  hand: modelSources('hand_landmarker'),
+  pose: modelSources(POSE_MODEL),
   bundle: [`https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@${TV}/vision_bundle.mjs`, './vendor/vision_bundle.mjs'],
 };
-const progress = { wasm: [0, 9423986], model: [0, 7819105] };
-function progressPct() { const d = progress.wasm[0] + progress.model[0], t = progress.wasm[1] + progress.model[1]; return Math.min(99, Math.floor(d / t * 100)); }
+const progress = { wasm: [0, 9423986], hand: [0, 7819105], pose: [0, isTouch ? 5777746 : 9398198] };
+function progressPct() { let d = 0, t = 0; for (const [a, b] of Object.values(progress)) { d += a; t += b; } return Math.min(99, Math.floor(d / t * 100)); }
 
 async function fetchFirst(urls, key, stallMs = 12000) {
   let lastErr;
@@ -529,7 +543,7 @@ async function fetchFirst(urls, key, stallMs = 12000) {
       return { url, data: new Blob(chunks) };
     } catch (e) { clearTimeout(timer); lastErr = e; console.warn('asset source failed', url, e); }
   }
-  throw new Error('手部模型下载失败，请检查网络后刷新重试（' + (lastErr?.message || lastErr) + '）');
+  throw new Error('识别模型下载失败，请检查网络后刷新重试（' + (lastErr?.message || lastErr) + '）');
 }
 
 let assetsPromise = null;
@@ -541,42 +555,49 @@ function loadAssets() {
     if (!mod) throw new Error('识别程序加载失败，请刷新重试');
     const simd = await mod.FilesetResolver.isSimdSupported?.() ?? true;
     const name = simd ? 'vision_wasm_internal' : 'vision_wasm_nosimd_internal';
-    const [wasm, model] = await Promise.all([
+    const [wasm, hand, pose] = await Promise.all([
       fetchFirst(SOURCES.wasm.map((b) => `${b}/${name}.wasm`), 'wasm'),
-      fetchFirst(SOURCES.model, 'model'),
+      fetchFirst(SOURCES.hand, 'hand'),
+      fetchFirst(SOURCES.pose, 'pose'),
     ]);
     const base = wasm.url.slice(0, wasm.url.lastIndexOf('/'));
     const fileset = {
       wasmLoaderPath: `${base}/${name}.js`,
       wasmBinaryPath: URL.createObjectURL(new Blob([wasm.data], { type: 'application/wasm' })),
     };
-    return { mod, fileset, model: new Uint8Array(await model.data.arrayBuffer()) };
+    const bytes = async (r) => new Uint8Array(await r.data.arrayBuffer());
+    return { mod, fileset, hand: await bytes(hand), pose: await bytes(pose) };
   })();
   assetsPromise.catch(() => { assetsPromise = null; });
   return assetsPromise;
 }
 
-async function startCamera(numHands, status) {
-  if (!window.isSecureContext || !navigator.mediaDevices?.getUserMedia) throw new Error('当前页面无法使用摄像头（需要 HTTPS 链接）');
+async function createTask(Cls, fileset, opts) {
+  try { return await Cls.createFromOptions(fileset, { ...opts, baseOptions: { ...opts.baseOptions, delegate: 'GPU' } }); }
+  catch (e) { console.warn('GPU delegate failed, using CPU', e); return Cls.createFromOptions(fileset, { ...opts, baseOptions: { ...opts.baseOptions, delegate: 'CPU' } }); }
+}
+
+async function startCamera(numPlayers, status) {
+  if (!window.isSecureContext || !navigator.mediaDevices?.getUserMedia) throw Object.assign(new Error('getUserMedia unavailable'), { name: 'Unsupported', camera: true });
   if (!stream || stream.choice !== game.camChoice || !stream.active) {
-    status('正在打开摄像头…');
+    status('正在打开摄像头…如有弹窗请点「允许」');
     await openStream(game.camChoice);
   }
-  if (!landmarker) {
-    const tick = setInterval(() => status(`正在加载手部识别模型… ${progressPct()}%`), 250);
+  if (!handLm || !poseLm) {
+    const tick = setInterval(() => status(`正在加载识别模型… ${progressPct()}%`), 250);
     try {
-      const { mod, fileset, model } = await loadAssets();
-      status('正在初始化识别引擎…');
-      const opts = (delegate) => ({
-        baseOptions: { modelAssetBuffer: model, delegate },
-        runningMode: 'VIDEO', numHands, minHandDetectionConfidence: 0.5, minHandPresenceConfidence: 0.5, minTrackingConfidence: 0.5,
-      });
+      const { mod, fileset, hand, pose } = await loadAssets();
       clearInterval(tick);
-      try { landmarker = await mod.HandLandmarker.createFromOptions(fileset, opts('GPU')); }
-      catch (e) { console.warn('GPU delegate failed, using CPU', e); landmarker = await mod.HandLandmarker.createFromOptions(fileset, opts('CPU')); }
+      status('正在初始化识别引擎…');
+      // Thresholds sit below the 0.5 defaults: gloved hands score low, and stray detections are
+      // filtered later by requiring them to sit on a pose wrist.
+      handLm = await createTask(mod.HandLandmarker, fileset, { baseOptions: { modelAssetBuffer: hand }, runningMode: 'VIDEO', numHands: 2 * numPlayers, minHandDetectionConfidence: 0.35, minHandPresenceConfidence: 0.35, minTrackingConfidence: 0.35 });
+      poseLm = await createTask(mod.PoseLandmarker, fileset, { baseOptions: { modelAssetBuffer: pose }, runningMode: 'VIDEO', numPoses: numPlayers, minPoseDetectionConfidence: 0.4, minPosePresenceConfidence: 0.4, minTrackingConfidence: 0.4 });
+      game.numPlayers = numPlayers;
     } finally { clearInterval(tick); }
-    game.numHands = numHands;
-  } else if (game.numHands !== numHands) { await landmarker.setOptions({ numHands }); game.numHands = numHands; }
+  } else if (game.numPlayers !== numPlayers) {
+    await handLm.setOptions({ numHands: 2 * numPlayers }); await poseLm.setOptions({ numPoses: numPlayers }); game.numPlayers = numPlayers;
+  }
 }
 
 function videoConstraints(choice) {
@@ -586,20 +607,48 @@ function videoConstraints(choice) {
   else v.facingMode = 'user';
   return v;
 }
+function gum(video, ms) {
+  const p = navigator.mediaDevices.getUserMedia({ video, audio: false });
+  let timer;
+  const t = new Promise((_, rej) => {
+    timer = setTimeout(() => {
+      p.then((s) => s.getTracks().forEach((tr) => tr.stop()), () => {});
+      rej(Object.assign(new Error('getUserMedia timeout'), { name: 'TimeoutError' }));
+    }, ms);
+  });
+  return Promise.race([p, t]).finally(() => clearTimeout(timer));
+}
+// Phones and webviews reject constraint sets they do not like (size, frame rate, a stale deviceId),
+// so step down to looser requests before giving up. Permission problems are final.
+async function getCamera(choice) {
+  const tries = [videoConstraints(choice)];
+  if (choice.startsWith('id:')) tries.push({ deviceId: choice.slice(3) });
+  tries.push(choice === 'environment' ? { facingMode: 'environment' } : { facingMode: 'user' }, true);
+  let last;
+  for (const v of tries) {
+    try { return await gum(v, 45000); }
+    catch (e) {
+      last = e; console.warn('getUserMedia failed', JSON.stringify(v), e.name, e.message);
+      if (['NotAllowedError', 'PermissionDeniedError', 'SecurityError', 'TimeoutError'].includes(e.name)) break;
+    }
+  }
+  throw last;
+}
+async function playVideo() {
+  video.muted = true; video.playsInline = true;
+  try { await video.play(); needTap = false; }
+  catch (e) { console.warn('video.play failed', e); needTap = true; toast('点一下屏幕，开始读取摄像头画面'); }
+}
 async function openStream(choice) {
   if (stream) for (const tr of stream.getTracks()) tr.stop();
   stream = null;
   let s;
-  try { s = await navigator.mediaDevices.getUserMedia({ video: videoConstraints(choice), audio: false }); }
-  catch (e) {
-    // A camera that was unplugged or renamed: fall back to whatever camera the browser offers.
-    if (choice === 'default' || e.name === 'NotAllowedError') throw e;
-    s = await navigator.mediaDevices.getUserMedia({ video: true, audio: false });
-  }
+  try { s = await getCamera(choice); } catch (e) { e.camera = true; throw e; }
   s.choice = choice; stream = s;
+  s.getVideoTracks()[0]?.addEventListener('ended', () => { if (stream === s) toast('摄像头断开了，可点「切换摄像头」重新连接'); });
   video.srcObject = s;
-  lastVT = -1; lastRes = null;
-  await video.play().catch(() => {});
+  lastVT = -1; lastHands = []; lastPoses = []; lastCands = [];
+  await playVideo();
   const id = s.getVideoTracks()[0]?.getSettings?.().deviceId;
   const color = await isColorFeed();
   if (id && color !== null) { camColor[id] = color; localStorage.setItem('sp-camcolor', JSON.stringify(camColor)); }
@@ -617,6 +666,22 @@ async function openStream(choice) {
   if (color === false) toast('当前是黑白/深度画面，识别可能不准，可点「切换摄像头」');
   await populateCams();
 }
+function cameraErrorMsg(e) {
+  const n = e?.name;
+  const openInBrowser = IN_APP ? `请点右上角「…」选择「在浏览器打开」，用 Safari / Chrome 玩` : '请换用 Chrome / Safari / Edge 打开';
+  if (!window.isSecureContext) return '页面不是 HTTPS 地址，浏览器禁止使用摄像头';
+  if (!navigator.mediaDevices?.getUserMedia || n === 'Unsupported') return `${IN_APP ? IN_APP + '内置浏览器' : '这个浏览器'}不支持摄像头。${openInBrowser}`;
+  if (n === 'NotAllowedError' || n === 'PermissionDeniedError' || n === 'SecurityError') {
+    if (IN_APP) return `${IN_APP}没有给摄像头权限。${openInBrowser}`;
+    if (IS_IOS) return '摄像头权限被拒绝：请到「设置 → Safari → 摄像头」改为「允许」（或点地址栏「大小」→ 网站设置），然后刷新页面';
+    return '摄像头权限被拒绝：请点地址栏左侧的锁形图标，把摄像头改为「允许」，然后刷新页面';
+  }
+  if (n === 'NotFoundError' || n === 'OverconstrainedError' || n === 'DevicesNotFoundError') return '没有找到可用的摄像头';
+  if (n === 'NotReadableError' || n === 'TrackStartError' || n === 'AbortError') return '摄像头被其他 App 占用了，请关掉视频通话、相机等 App 后重试';
+  if (n === 'TimeoutError') return `等了很久也没打开摄像头。${IN_APP ? openInBrowser : '请刷新页面后重试，并在弹窗中点「允许」'}`;
+  return `摄像头打开失败（${n || ''}: ${e?.message || e}）`;
+}
+
 // Returns true for a color picture, false for greyscale (depth/IR), null if undecided (e.g. still black).
 async function isColorFeed() {
   const c = document.createElement('canvas'); c.width = 48; c.height = 36;
@@ -638,7 +703,6 @@ async function listCams() {
   if (!navigator.mediaDevices?.enumerateDevices) return [];
   return (await navigator.mediaDevices.enumerateDevices()).filter((d) => d.kind === 'videoinput');
 }
-const isTouch = matchMedia('(pointer:coarse)').matches || 'ontouchstart' in window;
 async function populateCams() {
   const sel = $('camSel'), cams = await listCams();
   const cur = stream?.getVideoTracks()[0]?.getSettings?.().deviceId;
@@ -660,7 +724,14 @@ async function populateCams() {
   sel.innerHTML = '';
   for (const [v, l] of opts) { const o = document.createElement('option'); o.value = v; o.textContent = l; sel.appendChild(o); }
   const want = cur ? `id:${cur}` : game.camChoice;
-  if (opts.some(([v]) => v === want)) { sel.value = want; if (cur) { game.camChoice = want; if (stream) stream.choice = want; localStorage.setItem('sp-cam', want); } }
+  if (opts.some(([v]) => v === want)) {
+    sel.value = want;
+    if (cur) {
+      game.camChoice = want; if (stream) stream.choice = want;
+      // Phones rotate deviceIds between visits, so only desktops remember a specific device.
+      if (!isTouch) localStorage.setItem('sp-cam', want);
+    }
+  }
   $('camBtn').style.display = opts.length > 1 ? '' : 'none';
 }
 function camLabel(d, i) {
@@ -675,23 +746,33 @@ async function switchCamera() {
   sel.selectedIndex = (sel.selectedIndex + 1) % n;
   game.camChoice = sel.value;
   try { await openStream(game.camChoice); toast('已切换：' + sel.options[sel.selectedIndex].textContent); }
-  catch (e) { toast('切换失败：' + (e.message || e.name)); }
+  catch (e) { toast('切换失败：' + cameraErrorMsg(e)); }
 }
 let toastTimer = 0;
-function toast(msg) { const t = $('toast'); t.textContent = msg; t.classList.add('on'); clearTimeout(toastTimer); toastTimer = setTimeout(() => t.classList.remove('on'), 2200); }
+function toast(msg) { const t = $('toast'); t.textContent = msg; t.classList.add('on'); clearTimeout(toastTimer); toastTimer = setTimeout(() => t.classList.remove('on'), 3200); }
 
 function trackCamera() {
-  if (!landmarker || game.input !== 'camera' || video.readyState < 2) return;
+  if (!poseLm || !handLm || game.input !== 'camera' || video.readyState < 2) return;
   if (video.currentTime === lastVT) return;
   lastVT = video.currentTime;
   const t0 = performance.now();
-  let res;
-  try { res = landmarker.detectForVideo(video, t0); } catch (e) { return; }
+  frameNo++;
+  try {
+    lastPoses = poseLm.detectForVideo(video, t0).landmarks || [];
+    // On slow devices the hand model runs every other frame; pose alone keeps the paddle moving in between.
+    handsFresh = inferMs < 45 || frameNo % 2 === 0;
+    if (handsFresh) lastHands = handLm.detectForVideo(video, t0).landmarks || [];
+  } catch (e) { console.warn('tracking failed', e); return; }
   inferMs = lerp(inferMs, performance.now() - t0, 0.2);
-  trackCount++; lastRes = res;
-  onHands(res, t0);
+  trackCount++;
+  onTrack(t0);
 }
 
+// ---------- Fusing pose + hand landmarks ----------
+// The hand model reads fingers and fails on most gloves; the pose model finds hands from the arm and body and
+// does not care what the hand looks like. Pose decides where each hand is, the hand model refines it when it can.
+const mirrorX = (x) => (game.mirror ? 1 - x : x);
+function vidAspect() { return (video.videoWidth || 640) / (video.videoHeight || 480); }
 function handInfo(lm) {
   const vw = video.videoWidth || 640, vh = video.videoHeight || 480;
   let cx = 0, cy = 0;
@@ -702,37 +783,95 @@ function handInfo(lm) {
   for (const [tip, pip] of [[8, 6], [12, 10], [16, 14], [20, 18]]) if (dw(tip) < dw(pip) * 1.05) folded++;
   const m = game.mirror ? -1 : 1;
   const roll = Math.atan2((lm[9].y - lm[0].y) * vh, m * (lm[9].x - lm[0].x) * vw);
-  return { u: game.mirror ? 1 - cx : cx, v: cy, fist: folded >= 3, roll, lm };
+  return { u: mirrorX(cx), v: cy, fist: folded >= 3, roll, lm };
+}
+const poseOffset = {};
+function buildCandidates() {
+  const A = vidAspect(), m = game.mirror ? -1 : 1;
+  const hands = lastHands.map(handInfo), used = new Set(), cands = [];
+  lastPoses.forEach((pl, pi) => {
+    const nose = pl[0], noseOk = (nose.visibility ?? 1) > 0.5;
+    const owner = mirrorX((pl[11].x + pl[12].x) / 2);
+    for (const [side, w, e, a, b] of [['L', 15, 13, 17, 19], ['R', 16, 14, 18, 20]]) {
+      const vis = Math.min(pl[w].visibility ?? 1, pl[a].visibility ?? 1);
+      if (vis < 0.25) continue;
+      const rx = (pl[w].x + pl[a].x + pl[b].x) / 3, ry = (pl[w].y + pl[a].y + pl[b].y) / 3;
+      if (rx < -0.02 || rx > 1.02 || ry < -0.02 || ry > 1.02) continue;
+      const key = `p${pi}${side}`;
+      const fore = Math.hypot((pl[w].x - pl[e].x) * A, pl[w].y - pl[e].y);
+      const c = {
+        key, owner, src: 'pose', fist: undefined, vis,
+        u: mirrorX(rx), v: ry,
+        roll: Math.atan2(pl[w].y - pl[e].y, m * (pl[w].x - pl[e].x) * A),
+        raised: noseOk && pl[w].y < nose.y - 0.03,
+      };
+      let best = -1, bd = Math.max(0.07, fore * 0.9);
+      hands.forEach((h, hi) => { if (used.has(hi)) return; const d = Math.hypot((h.u - c.u) * A, h.v - c.v); if (d < bd) { bd = d; best = hi; } });
+      const off = poseOffset[key] || (poseOffset[key] = { du: 0, dv: 0 });
+      if (best >= 0 && handsFresh) {
+        const h = hands[best]; used.add(best);
+        off.du = lerp(off.du, h.u - c.u, 0.3); off.dv = lerp(off.dv, h.v - c.v, 0.3);
+        Object.assign(c, { u: h.u, v: h.v, roll: h.roll, fist: h.fist, src: 'hand+pose', lm: h.lm });
+      } else {
+        if (best >= 0) { used.add(best); c.fist = hands[best].fist; c.lm = hands[best].lm; }
+        // keep the hand-model calibration so switching sources does not make the paddle jump
+        c.u += off.du; c.v += off.dv;
+        off.du *= 0.97; off.dv *= 0.97;
+      }
+      cands.push(c);
+    }
+  });
+  hands.forEach((h, hi) => { if (!used.has(hi)) cands.push({ ...h, key: `h${hi}`, owner: h.u, src: 'hand' }); });
+  return cands;
+}
+function pickFor(p, cands, now) {
+  if (!cands.length) return null;
+  const same = cands.find((c) => c.key === p.trackKey && c.key[0] === 'p');
+  const highest = cands.reduce((a, c) => (c.v < a.v ? c : a));
+  // Stay on the same arm, unless it dropped to rest and the other one is clearly up.
+  if (same && !(same.v > 0.85 && highest.v < same.v - 0.25)) return same;
+  if (now - p.handSeen < 600) {
+    let best = null, bd = 0.3;
+    for (const c of cands) { const d = Math.hypot(c.u - p.lastU, c.v - p.lastV); if (d < bd) { bd = d; best = c; } }
+    if (best) return best;
+  }
+  return highest;
 }
 
-function applyHand(p, info, ur, now) {
+function applyHand(p, info, ur, now, others) {
   if (!info) return;
   const z = ZONES[p.side], vr = [0.12, 0.85];
   const nx = clamp((info.u - ur[0]) / (ur[1] - ur[0]), 0, 1), ny = clamp((info.v - vr[0]) / (vr[1] - vr[0]), 0, 1);
   p.target.x = p.fx.filter(lerp(z.x0, z.x1, nx), now);
   p.target.y = p.fy.filter(lerp(z.y0, z.y1, ny), now);
-  p.lastU = info.u; p.lastV = info.v; p.handSeen = now; p.lost = false;
+  p.lastU = info.u; p.lastV = info.v; p.handSeen = now; p.lost = false; p.trackKey = info.key; p.src = info.src;
   p.angleTarget = clamp(info.roll, -Math.PI / 2 - 0.9, -Math.PI / 2 + 0.9) + 0.3 * p.facing;
+  // Taunt: a fist (needs visible fingers) or, glove-friendly, the other hand raised above the head.
+  const raise = others.some((c) => c.raised && c.key[0] === 'p' && c.key.slice(0, 2) === (info.key || '').slice(0, 2));
   p.fistCount = info.fist ? Math.min(p.fistCount + 1, 5) : Math.max(p.fistCount - 1, 0);
-  if (!p.fist && p.fistCount >= 3) { p.fist = true; taunt(p); }
-  else if (p.fist && p.fistCount === 0) p.fist = false;
+  p.raiseCount = raise ? Math.min((p.raiseCount || 0) + 1, 5) : Math.max((p.raiseCount || 0) - 1, 0);
+  const on = p.fistCount >= 3 || p.raiseCount >= 3, off = p.fistCount === 0 && p.raiseCount === 0;
+  if (!p.fist && on) { p.fist = true; p.gesture = p.fistCount >= 3 ? 'fist' : 'hand up'; taunt(p); }
+  else if (p.fist && off) p.fist = false;
   if (p.fist) p.tauntTime = Math.max(p.tauntTime, 0.35);
 }
 
 const RANGE_1P = [0.15, 0.85], RANGE_2P = [[0.04, 0.48], [0.52, 0.96]];
-function onHands(res, now) {
-  const infos = (res.landmarks || []).map(handInfo);
+function onTrack(now) {
+  const cands = buildCandidates();
+  lastCands = cands;
+  game.trackStats.frames++; if (cands.length) game.trackStats.found++;
   if (game.mode === '2p') {
-    const L = infos.filter((i) => i.u < 0.5).sort((a, b) => Math.abs(a.u - P[0].lastU) - Math.abs(b.u - P[0].lastU));
-    const R = infos.filter((i) => i.u >= 0.5).sort((a, b) => Math.abs(a.u - P[1].lastU) - Math.abs(b.u - P[1].lastU));
-    applyHand(P[0], L[0], RANGE_2P[0], now); applyHand(P[1], R[0], RANGE_2P[1], now);
+    for (const p of P) {
+      const mine = cands.filter((c) => (c.owner < 0.5) === (p.side === 0));
+      const pick = pickFor(p, mine, now);
+      applyHand(p, pick, RANGE_2P[p.side], now, mine.filter((c) => c !== pick));
+    }
   } else if (!P[0].ai) {
-    let best = null, bd = Infinity;
-    for (const i of infos) { const d = Math.hypot(i.u - P[0].lastU, i.v - P[0].lastV); if (d < bd) { bd = d; best = i; } }
-    applyHand(P[0], best, RANGE_1P, now);
+    const pick = pickFor(P[0], cands, now);
+    applyHand(P[0], pick, RANGE_1P, now, cands.filter((c) => c !== pick));
   }
 }
-
 // ---------- Drawing: puppets ----------
 function pin(c, x, y, r = 3.2) { c.fillStyle = CUT; c.beginPath(); c.arc(x, y, r, 0, Math.PI * 2); c.fill(); c.fillStyle = INK; c.beginPath(); c.arc(x, y, r * 0.4, 0, Math.PI * 2); c.fill(); }
 function poly(c, pts) { c.beginPath(); c.moveTo(pts[0][0], pts[0][1]); for (let i = 1; i < pts.length; i++) c.lineTo(pts[i][0], pts[i][1]); c.closePath(); }
@@ -1030,20 +1169,29 @@ function drawCamPreview(c) {
   c.strokeStyle = 'rgba(80,230,210,0.5)'; c.lineWidth = 1; c.setLineDash([4, 4]);
   for (const ur of r) c.strokeRect(x + ur[0] * w, y + 0.12 * h, (ur[1] - ur[0]) * w, 0.73 * h);
   c.setLineDash([]);
-  if (lastRes?.landmarks) {
-    for (const lm of lastRes.landmarks) {
-      const pt = (i) => [x + (game.mirror ? 1 - lm[i].x : lm[i].x) * w, y + lm[i].y * h];
-      c.strokeStyle = 'rgba(80,240,220,0.95)'; c.lineWidth = 1.8;
-      for (const [a, b] of HAND_LINKS) { const A = pt(a), B = pt(b); c.beginPath(); c.moveTo(A[0], A[1]); c.lineTo(B[0], B[1]); c.stroke(); }
-      for (const i of [4, 8, 12, 16, 20]) { const A = pt(i); c.strokeStyle = 'rgba(255,255,255,0.9)'; c.beginPath(); c.arc(A[0], A[1], 4, 0, Math.PI * 2); c.stroke(); }
-      const info = handInfo(lm), A = [x + info.u * w, y + info.v * h];
-      c.fillStyle = info.fist ? 'rgba(240,60,60,0.95)' : 'rgba(230,40,60,0.85)'; c.beginPath(); c.arc(A[0], A[1], 6, 0, Math.PI * 2); c.fill();
-    }
+  c.save(); c.beginPath(); c.rect(x, y, w, h); c.clip();
+  const line = (pts) => { c.beginPath(); c.moveTo(pts[0][0], pts[0][1]); for (const q of pts.slice(1)) c.lineTo(q[0], q[1]); c.stroke(); };
+  for (const pl of lastPoses) {
+    const pt = (i) => [x + mirrorX(pl[i].x) * w, y + pl[i].y * h];
+    c.strokeStyle = 'rgba(255,190,80,0.9)'; c.lineWidth = 2;
+    line([pt(15), pt(13), pt(11), pt(12), pt(14), pt(16)]);
+    line([pt(11), pt(23)]); line([pt(12), pt(24)]);
   }
+  for (const lm of lastHands) {
+    const pt = (i) => [x + mirrorX(lm[i].x) * w, y + lm[i].y * h];
+    c.strokeStyle = 'rgba(80,240,220,0.95)'; c.lineWidth = 1.5;
+    for (const [a, b] of HAND_LINKS) line([pt(a), pt(b)]);
+  }
+  for (const cd of lastCands) {
+    const active = P.some((p) => !p.ai && p.trackKey === cd.key);
+    c.fillStyle = active ? 'rgba(240,50,60,0.95)' : 'rgba(255,255,255,0.7)';
+    c.beginPath(); c.arc(x + cd.u * w, y + cd.v * h, active ? 7 : 4, 0, Math.PI * 2); c.fill();
+  }
+  c.restore();
   const lost = P.some((p) => !p.ai && p.lost);
   c.font = `600 13px ${MONO}`; c.textAlign = 'left'; c.textBaseline = 'top';
   c.fillStyle = lost ? 'rgba(255,110,110,0.95)' : 'rgba(120,250,230,0.95)';
-  c.fillText(lost ? '[..] searching hand' : '[ok] hand tracked', x + 6, y + h - 18);
+  c.fillText(lost ? '[..] searching hand' : `[ok] tracked · ${P.find((p) => !p.ai)?.src || ''}`, x + 6, y + h - 18);
   c.restore();
 }
 
@@ -1054,8 +1202,9 @@ function drawPanel(c) {
   const rows = [
     ['render / track', `${fpsShown | 0} / ${trackHz | 0} Hz`],
     ['inference', game.input === 'camera' ? `${inferMs.toFixed(1)} ms` : '--'],
-    ['hands', game.input === 'camera' ? `${lastRes?.landmarks?.length ?? 0}` : 'mouse'],
-    ['gesture', p0.fist ? 'fist (taunt)' : 'palm'],
+    ['tracker', game.input === 'camera' ? (p0.lost ? 'searching' : p0.src || '--') : 'mouse'],
+    ['bodies / hands', game.input === 'camera' ? `${lastPoses.length} / ${lastHands.length}` : '--'],
+    ['gesture', p0.fist ? `${p0.gesture} (taunt)` : 'palm'],
     ['paddle speed', `${Math.hypot(p0.vel.x, p0.vel.y) | 0} px/s`],
     ['returns', `${game.rally}`],
     ['rally time', `${game.rallyTime.toFixed(1)} s`],
@@ -1162,8 +1311,7 @@ async function begin(mode) {
   } catch (e) {
     console.error(e);
     const name = e && e.name;
-    const msg = name === 'NotAllowedError' ? '没有拿到摄像头权限，请在地址栏允许摄像头后重试' :
-      name === 'NotFoundError' ? '没有找到摄像头' : name === 'NotReadableError' ? '摄像头被其他程序占用了' : (e.message || String(e));
+    const msg = e?.camera ? cameraErrorMsg(e) : (e?.message || String(e));
     status(msg + '。也可以先用鼠标 / 手指玩。', true);
   }
   setBusy(false);
@@ -1199,9 +1347,21 @@ $('fsBtn').addEventListener('click', toggleFullscreen);
 $('camSel').addEventListener('change', (e) => { game.camChoice = e.target.value; });
 $('mirror').addEventListener('change', (e) => { game.mirror = e.target.checked; for (const p of P) { p.fx.reset(); p.fy.reset(); } });
 navigator.mediaDevices?.addEventListener?.('devicechange', () => populateCams().catch(() => {}));
+// iOS blocks video.play() outside a tap in some cases, and pauses the camera when the page is backgrounded.
+document.addEventListener('pointerdown', () => { if (needTap) playVideo(); }, true);
+document.addEventListener('visibilitychange', () => { if (!document.hidden && stream?.active && video.paused) playVideo(); });
+if (isTouch && game.camChoice.startsWith('id:')) game.camChoice = 'default';
+if (IN_APP) {
+  const el = $('inapp');
+  el.textContent = navigator.mediaDevices?.getUserMedia
+    ? `你正在${IN_APP}里打开。如果摄像头打不开，请点右上角「…」→「在浏览器打开」。`
+    : `${IN_APP}内置浏览器不支持摄像头，请点右上角「…」→「在浏览器打开」，或先用手指玩。`;
+  el.classList.remove('hidden');
+}
 if (!document.fullscreenEnabled && !document.webkitFullscreenEnabled) $('fsBtn').style.display = 'none';
 populateCams().catch(() => {});
-Object.assign(window.__sp, { begin, toMenu, enterGame, onHands, get landmarker() { return landmarker; } });
+Object.assign(window.__sp, { begin, toMenu, enterGame });
+Object.defineProperties(window.__sp, { handLm: { get: () => handLm }, poseLm: { get: () => poseLm }, cands: { get: () => lastCands } });
 
 resize();
 startMatch();
