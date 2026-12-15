@@ -13,12 +13,13 @@ const INK = 'rgba(36,20,10,0.95)';
 const INK2 = 'rgba(52,30,16,0.9)';
 const CUT = 'rgba(255,232,180,0.55)';
 const BRUSH = '"STKaiti","KaiTi","Kaiti SC","AR PL UKai CN","楷体",serif';
+const FX = '"Palatino Linotype","Book Antiqua",Palatino,"URW Palladio L","Noto Serif","DejaVu Serif",Georgia,serif';
 const MONO = 'ui-monospace,Menlo,Consolas,"Courier New",monospace';
 
 const DIFF = [
-  { name: '简单', speed: 800, err: 66, react: 0.30, pow: [0.08, 0.42], smart: 0.55 },
-  { name: '普通', speed: 1200, err: 46, react: 0.18, pow: [0.2, 0.65], smart: 0.8 },
-  { name: '困难', speed: 1900, err: 24, react: 0.07, pow: [0.35, 0.92], smart: 0.95 },
+  { name: '简单', en: 'Easy', speed: 800, err: 66, react: 0.30, pow: [0.08, 0.42], smart: 0.55 },
+  { name: '普通', en: 'Normal', speed: 1200, err: 46, react: 0.18, pow: [0.2, 0.65], smart: 0.8 },
+  { name: '困难', en: 'Hard', speed: 1900, err: 24, react: 0.07, pow: [0.35, 0.92], smart: 0.95 },
 ];
 const ZONES = [
   { x0: 60, x1: 640, y0: 250, y1: 840, hip0: 90, hip1: TABLE.x0 - 30 },
@@ -28,8 +29,8 @@ const PAL = [
   { d1: 'rgba(182,48,26,0.78)', d2: 'rgba(222,156,52,0.72)', d3: 'rgba(36,120,92,0.62)', rubber: 'rgba(190,40,24,0.6)' },
   { d1: 'rgba(36,92,160,0.72)', d2: 'rgba(222,156,52,0.72)', d3: 'rgba(128,40,112,0.6)', rubber: 'rgba(30,30,30,0.6)' },
 ];
-const TAUNTS = ['略略略～', '就这？', '来呀！', '嘿嘿嘿', '接不住吧'];
-const ANGRY = ['哼！', '可恶！', '看招！', '别得意'];
+const TAUNTS = ['Nyah nyah~', 'Is that all?', 'Come on!', 'Hehehe', 'Too slow!'];
+const ANGRY = ['Hmph!', 'Argh!', 'Take this!', 'Not so fast!'];
 const HAND_LINKS = [[0,1],[1,2],[2,3],[3,4],[0,5],[5,6],[6,7],[7,8],[5,9],[9,10],[10,11],[11,12],[9,13],[13,14],[14,15],[15,16],[13,17],[17,18],[18,19],[19,20],[0,17]];
 
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
@@ -205,6 +206,10 @@ function log(s) { game.log.push(`${game.time.toFixed(1)}s ${s}`); if (game.log.l
 function showMsg(text, sub = '', dur = 1.5, color = INK) { game.msg = { text, sub, t: 0, dur, color }; }
 function floatText(x, y, text, color = 'rgba(168,38,27,0.95)', size = 44) { game.floats.push({ x, y, text, color, size, t: 0, dur: 0.9 }); }
 function nameOf(side) {
+  if (game.mode === '2p') return side ? 'Right Player' : 'Left Player';
+  return side ? 'CPU' : 'You';
+}
+function nameZh(side) {
   if (game.mode === '2p') return side ? '右边玩家' : '左边玩家';
   return side ? '电脑' : '你';
 }
@@ -224,7 +229,7 @@ function startMatch() {
   for (const p of P) { p.score = 0; p.fx.reset(); p.fy.reset(); p.tauntTime = 0; p.bubble = null; p.lost = !p.ai && game.input === 'camera'; }
   game.server = 0; game.longest = 0; game.log = []; game.msg = null; game.floats = [];
   setupServe();
-  if (game.mode !== 'demo') showMsg(game.input === 'camera' ? '举起手掌' : '开始！', game.input === 'camera' ? '手掌移动 = 挥拍，握拳 = 嘲讽' : '移动鼠标 / 手指来挥拍', 2.2);
+  if (game.mode !== 'demo') showMsg(game.input === 'camera' ? 'Raise Your Palm' : 'Start!', game.input === 'camera' ? 'Move palm to swing  ·  Make a fist to taunt' : 'Move the mouse or your finger to swing', 2.2);
   log('match start');
 }
 
@@ -267,7 +272,7 @@ function doHit(p) {
   if (!wasServe) game.rally++;
   p.flash = 1; sfx.hit(power);
   spawnInk(ball.x, ball.y, 8 + Math.round(power * 12), p.facing);
-  if (power > 0.74) { game.shake = 6 + 8 * power; floatText(ball.x, ball.y - 50, '杀！'); }
+  if (power > 0.74) { game.shake = 6 + 8 * power; floatText(ball.x, ball.y - 50, 'SMASH!'); }
   const who = game.mode === '2p' ? (p.side ? 'P2' : 'P1') : (p.ai ? 'CPU' : 'player');
   log(`${who} ${wasServe ? 'serve' : 'return'} ok  pow ${(power * 100) | 0}`);
   for (const q of P) if (q.ai && q !== p) { q.plan = null; q.planDelay = DIFF[game.difficulty].react; }
@@ -279,11 +284,11 @@ function endPoint(winner, why) {
   game.state = 'point'; game.pointTimer = 1.7;
   P[winner].score++;
   game.longest = Math.max(game.longest, game.rally);
-  const reason = nameOf(loser) + ({ miss: '没接住', out: '打出界了', net: '球下网了', own: '打到自己台面了' })[why];
+  const reason = nameOf(loser) + ({ miss: ' missed the ball', out: ' hit it out', net: ' hit the net', own: ' hit own side' })[why];
   const good = game.mode === '2p' || !P[winner].ai;
   if (game.mode !== 'demo') {
-    if (game.mode === '2p') showMsg(`${nameOf(winner)}得分`, reason, 1.5, 'rgba(168,38,27,0.95)');
-    else showMsg(good ? '得分！' : '失分', reason, 1.5, good ? 'rgba(168,38,27,0.95)' : INK);
+    if (game.mode === '2p') showMsg(`${nameOf(winner)} Scores!`, reason, 1.5, 'rgba(168,38,27,0.95)');
+    else showMsg(good ? 'Point!' : 'Point Lost', reason, 1.5, good ? 'rgba(168,38,27,0.95)' : INK);
     sfx.drum(good);
   }
   if (P[winner].ai && Math.random() < 0.45) taunt(P[winner]);
@@ -303,7 +308,7 @@ function gameOver() {
   game.state = 'over';
   const w = P[0].score > P[1].score ? 0 : 1;
   let title;
-  if (game.mode === '2p') title = `${nameOf(w)}获胜！`;
+  if (game.mode === '2p') title = `${nameZh(w)}获胜！`;
   else title = w === 0 ? '你赢了！' : '电脑赢了';
   $('overTitle').textContent = title;
   $('overStats').textContent = `比分 ${P[0].score} : ${P[1].score} · 最长回合 ${game.longest} 拍` + (game.mode !== '2p' ? ` · 难度 ${DIFF[game.difficulty].name}` : '');
@@ -431,7 +436,7 @@ function physics(dt) {
     if ((px - NET_X) * (ball.x - NET_X) <= 0 && px !== ball.x && ball.y > NET_TOP - BALL_R && ball.y < TABLE.y) {
       ball.x = NET_X - Math.sign(ball.vx) * (BALL_R + 3);
       ball.vx *= -0.25; ball.vy *= 0.4; game.netTouched = true; sfx.net();
-      if (game.state === 'rally') { floatText(NET_X, NET_TOP - 40, '下网', INK, 34); log('net'); }
+      if (game.state === 'rally') { floatText(NET_X, NET_TOP - 40, 'NET', INK, 34); log('net'); }
     }
     if (ball.vy > 0 && ball.y + BALL_R >= TABLE.y && py + BALL_R <= TABLE.y + 2 && ball.x >= TABLE.x0 && ball.x <= TABLE.x1) {
       ball.y = TABLE.y - BALL_R; ball.vy = -ball.vy * 0.8; ball.vx *= 0.98;
@@ -950,12 +955,12 @@ function drawHUD(c, now) {
   const demo = game.mode === 'demo';
   if (!demo) {
     c.textAlign = 'center'; c.textBaseline = 'middle';
-    c.fillStyle = INK; c.font = `700 66px ${BRUSH}`;
+    c.fillStyle = INK; c.font = `700 66px ${FX}`;
     c.fillText(`${P[0].score} : ${P[1].score}`, 800, 70);
-    c.font = `700 28px ${BRUSH}`;
+    c.font = `700 28px ${FX}`;
     c.textAlign = 'right'; c.fillText(nameOf(0), 690, 74);
-    c.textAlign = 'left'; c.fillText(nameOf(1) + (P[1].ai ? `·${DIFF[game.difficulty].name}` : ''), 910, 74);
-    if (game.rally >= 3 && game.state === 'rally') { c.textAlign = 'center'; c.font = `600 22px ${BRUSH}`; c.fillStyle = 'rgba(168,38,27,0.9)'; c.fillText(`回合 ${game.rally} 拍`, 800, 118); }
+    c.textAlign = 'left'; c.fillText(nameOf(1) + (P[1].ai ? ` · ${DIFF[game.difficulty].en}` : ''), 910, 74);
+    if (game.rally >= 3 && game.state === 'rally') { c.textAlign = 'center'; c.font = `italic 600 24px ${FX}`; c.fillStyle = 'rgba(168,38,27,0.9)'; c.fillText(`Rally × ${game.rally}`, 800, 118); }
   }
   // ready ring around human paddles when the ball is theirs
   for (const p of P) {
@@ -969,8 +974,8 @@ function drawHUD(c, now) {
   for (const p of P) {
     const b = p.bubble; if (!b || b.delay > 0) continue;
     const pos = localToWorld(p, 30, -330), a = clamp(Math.min(b.t * 6, (b.dur - b.t) * 4), 0, 1);
-    c.save(); c.globalAlpha = a; c.font = `700 30px ${BRUSH}`;
-    const w = c.measureText(b.text).width + 28, x = clamp(pos.x - w / 2, 10, W - w - 10), y = Math.max(140, pos.y) - 22;
+    c.save(); c.globalAlpha = a; c.font = `700 30px ${FX}`;
+    const w = c.measureText(b.text).width + 28, x = clamp(pos.x - w / 2, 10, W - w - 10), y = Math.max(game.showPanel && !view.portrait && p.side === 1 ? 290 : 140, pos.y) - 22;
     c.fillStyle = 'rgba(255,246,222,0.95)'; c.strokeStyle = INK; c.lineWidth = 2.5;
     c.beginPath(); c.rect(x, y, w, 46); c.fill(); c.stroke();
     c.fillStyle = INK; c.textAlign = 'center'; c.textBaseline = 'middle'; c.fillText(b.text, x + w / 2, y + 24);
@@ -978,26 +983,26 @@ function drawHUD(c, now) {
   }
   for (const f of game.floats) {
     const k = f.t / f.dur;
-    c.save(); c.globalAlpha = 1 - k * k; c.fillStyle = f.color; c.font = `700 ${f.size * (1 + k * 0.3)}px ${BRUSH}`;
+    c.save(); c.globalAlpha = 1 - k * k; c.fillStyle = f.color; c.font = `700 ${f.size * (1 + k * 0.3)}px ${FX}`;
     c.textAlign = 'center'; c.textBaseline = 'middle'; c.fillText(f.text, f.x, f.y - k * 40); c.restore();
   }
   if (game.msg) {
     const m = game.msg, a = clamp(Math.min(m.t * 5, (m.dur - m.t) * 3), 0, 1);
     c.save(); c.globalAlpha = a; c.textAlign = 'center'; c.textBaseline = 'middle';
-    c.font = `700 ${92 + (1 - Math.min(1, m.t * 4)) * 30}px ${BRUSH}`; c.fillStyle = m.color; c.fillText(m.text, 800, 290);
-    if (m.sub) { c.font = `600 30px ${BRUSH}`; c.fillStyle = INK; c.fillText(m.sub, 800, 360); }
+    c.font = `700 ${92 + (1 - Math.min(1, m.t * 4)) * 30}px ${FX}`; c.fillStyle = m.color; c.fillText(m.text, 800, 290);
+    if (m.sub) { c.font = `italic 600 30px ${FX}`; c.fillStyle = INK; c.fillText(m.sub, 800, 360); }
     c.restore();
   }
   if (!demo && game.state === 'serve' && !P[game.server].ai && !game.msg) {
-    c.textAlign = 'center'; c.font = `600 30px ${BRUSH}`; c.fillStyle = 'rgba(36,20,10,0.85)';
+    c.textAlign = 'center'; c.font = `600 30px ${FX}`; c.fillStyle = 'rgba(36,20,10,0.85)';
     const lost = game.input === 'camera' && P[game.server].lost;
-    const who = game.mode === '2p' ? nameOf(game.server) : '你';
-    c.fillText(lost ? '请把手掌举到摄像头前' : `${who}发球：用球拍碰一下球`, 800, 200);
+    const who = game.mode === '2p' ? `${nameOf(game.server)} serves` : 'Your serve';
+    c.fillText(lost ? 'Raise your palm in front of the camera' : `${who}: tap the ball with your paddle`, 800, 200);
   }
   if (game.paused) {
     c.fillStyle = 'rgba(30,14,4,0.35)'; c.fillRect(0, 0, W, H);
-    c.textAlign = 'center'; c.fillStyle = 'rgba(255,240,210,0.98)'; c.font = `700 64px ${BRUSH}`; c.fillText('手跑出画面啦', 800, 380);
-    c.font = `600 30px ${BRUSH}`; c.fillText('把手掌放回摄像头前，比赛继续', 800, 450);
+    c.textAlign = 'center'; c.fillStyle = 'rgba(255,240,210,0.98)'; c.font = `700 64px ${FX}`; c.fillText('Hand Out of View', 800, 380);
+    c.font = `italic 600 30px ${FX}`; c.fillText('Bring your palm back to the camera to continue', 800, 450);
   }
   if (game.input === 'camera' && !demo) drawCamPreview(c, now);
   if (game.showPanel && !demo && !view.portrait) drawPanel(c, now);
