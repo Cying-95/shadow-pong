@@ -194,8 +194,11 @@ const game = {
   mode: 'demo', input: 'none', difficulty: 1, state: 'serve', server: 0, serveTimer: 0, serveSpot: { x: 400, y: 480 },
   lastHitter: -1, bounces: [0, 0], netTouched: false, pointTimer: 0, rally: 0, rallyTime: 0, longest: 0,
   paused: false, time: 0, shake: 0, msg: null, floats: [], particles: [], log: [], showPanel: true, numHands: 0,
-  mirror: true, camChoice: 'default',
+  mirror: true, camChoice: localStorage.getItem('sp-cam') || 'default',
 };
+// deviceId -> true (color) / false (grey: depth or IR stream). Depth cameras like RealSense expose several
+// streams under the same label, so we have to look at the pixels to find the usable color one.
+const camColor = (() => { try { return JSON.parse(localStorage.getItem('sp-camcolor')) || {}; } catch (e) { return {}; } })();
 window.__sp = { game, ball, P };
 
 function log(s) { game.log.push(`${game.time.toFixed(1)}s ${s}`); if (game.log.length > 4) game.log.shift(); }
@@ -529,7 +532,39 @@ async function openStream(choice) {
   video.srcObject = s;
   lastVT = -1; lastRes = null;
   await video.play().catch(() => {});
+  const id = s.getVideoTracks()[0]?.getSettings?.().deviceId;
+  const color = await isColorFeed();
+  if (id && color !== null) { camColor[id] = color; localStorage.setItem('sp-camcolor', JSON.stringify(camColor)); }
+  if (color === false && !choice.startsWith('id:') && !openStream.searching) {
+    openStream.searching = true;
+    try {
+      for (const d of await listCams()) {
+        if (!d.deviceId || d.deviceId === id || camColor[d.deviceId] === false) continue;
+        try { await openStream('id:' + d.deviceId); } catch (e) { continue; }
+        if (camColor[d.deviceId]) { toast('已自动切换到彩色摄像头画面'); break; }
+      }
+    } finally { openStream.searching = false; }
+    return;
+  }
+  if (color === false) toast('当前是黑白/深度画面，识别可能不准，可点「切换摄像头」');
   await populateCams();
+}
+// Returns true for a color picture, false for greyscale (depth/IR), null if undecided (e.g. still black).
+async function isColorFeed() {
+  const c = document.createElement('canvas'); c.width = 48; c.height = 36;
+  const g = c.getContext('2d', { willReadFrequently: true });
+  for (let k = 0; k < 15; k++) {
+    await new Promise((r) => setTimeout(r, 100));
+    if (video.readyState < 2) continue;
+    g.drawImage(video, 0, 0, 48, 36);
+    const px = g.getImageData(0, 0, 48, 36).data;
+    let chroma = 0, lum = 0;
+    for (let i = 0; i < px.length; i += 4) { chroma += Math.abs(px[i] - px[i + 1]) + Math.abs(px[i + 1] - px[i + 2]); lum += px[i] + px[i + 1] + px[i + 2]; }
+    const n = px.length / 4;
+    if (lum / n / 3 < 12) continue;
+    return chroma / n > 3;
+  }
+  return null;
 }
 async function listCams() {
   if (!navigator.mediaDevices?.enumerateDevices) return [];
@@ -541,7 +576,14 @@ async function populateCams() {
   const cur = stream?.getVideoTracks()[0]?.getSettings?.().deviceId;
   const opts = [];
   if (cams.some((d) => d.label)) {
-    cams.forEach((d, i) => opts.push([`id:${d.deviceId}`, camLabel(d, i)]));
+    const dup = (l) => cams.filter((d) => d.label === l).length > 1;
+    cams.forEach((d, i) => {
+      let l = camLabel(d, i);
+      if (dup(d.label)) l += ` #${cams.filter((x, j) => j <= i && x.label === d.label).length}`;
+      if (camColor[d.deviceId] === true) l += '（彩色）';
+      if (camColor[d.deviceId] === false) l += '（黑白/深度）';
+      opts.push([`id:${d.deviceId}`, l]);
+    });
   } else {
     opts.push(['default', isTouch ? '前置摄像头' : '默认摄像头']);
     if (isTouch) opts.push(['environment', '后置摄像头']);
@@ -550,11 +592,11 @@ async function populateCams() {
   sel.innerHTML = '';
   for (const [v, l] of opts) { const o = document.createElement('option'); o.value = v; o.textContent = l; sel.appendChild(o); }
   const want = cur ? `id:${cur}` : game.camChoice;
-  if (opts.some(([v]) => v === want)) { sel.value = want; if (cur) { game.camChoice = want; if (stream) stream.choice = want; } }
+  if (opts.some(([v]) => v === want)) { sel.value = want; if (cur) { game.camChoice = want; if (stream) stream.choice = want; localStorage.setItem('sp-cam', want); } }
   $('camBtn').style.display = opts.length > 1 ? '' : 'none';
 }
 function camLabel(d, i) {
-  const l = d.label || '';
+  const l = (d.label || '').replace(/\s*\([0-9a-f]{4}:[0-9a-f]{4}\)\s*$/i, '').replace(/\(R\)|\(TM\)/g, '').replace(/\s+/g, ' ').trim();
   if (/front|user|前置|facetime/i.test(l)) return `前置 · ${l}`;
   if (/back|rear|environment|后置/i.test(l)) return `后置 · ${l}`;
   return l || `摄像头 ${i + 1}`;
