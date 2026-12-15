@@ -491,6 +491,66 @@ function update(dt, now) {
 const video = $('cam');
 let landmarker = null, stream = null, lastVT = -1, inferMs = 0, lastRes = null, trackCount = 0, trackHz = 0;
 
+// Heavy assets come from jsDelivr first: it serves them brotli-compressed (wasm 9.4MB -> 2MB) and is far
+// faster than GitHub Pages from mainland China. Each source is abandoned if it stalls, then the next is tried.
+const TV = '0.10.14';
+const MODEL_REV = '7a9512dd48e406ef2a1d27531876ba75cc4acb36';
+const SOURCES = {
+  wasm: [`https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@${TV}/wasm`, `https://fastly.jsdelivr.net/npm/@mediapipe/tasks-vision@${TV}/wasm`, `https://unpkg.com/@mediapipe/tasks-vision@${TV}/wasm`, new URL('./vendor/wasm', import.meta.url).href],
+  model: [`https://cdn.jsdelivr.net/gh/fruitrabbit/shadow-pong@${MODEL_REV}/models/hand_landmarker.task`, `https://fastly.jsdelivr.net/gh/fruitrabbit/shadow-pong@${MODEL_REV}/models/hand_landmarker.task`, new URL('./models/hand_landmarker.task', import.meta.url).href],
+  bundle: [`https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@${TV}/vision_bundle.mjs`, './vendor/vision_bundle.mjs'],
+};
+const progress = { wasm: [0, 9423986], model: [0, 7819105] };
+function progressPct() { const d = progress.wasm[0] + progress.model[0], t = progress.wasm[1] + progress.model[1]; return Math.min(99, Math.floor(d / t * 100)); }
+
+async function fetchFirst(urls, key, stallMs = 12000) {
+  let lastErr;
+  for (const url of urls) {
+    const ac = new AbortController();
+    let timer = setTimeout(() => ac.abort(), stallMs);
+    try {
+      const res = await fetch(url, { signal: ac.signal });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const reader = res.body.getReader(), chunks = [];
+      progress[key][0] = 0;
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        chunks.push(value); progress[key][0] += value.length;
+        clearTimeout(timer); timer = setTimeout(() => ac.abort(), stallMs);
+      }
+      clearTimeout(timer);
+      progress[key][0] = progress[key][1];
+      return { url, data: new Blob(chunks) };
+    } catch (e) { clearTimeout(timer); lastErr = e; console.warn('asset source failed', url, e); }
+  }
+  throw new Error('手部模型下载失败，请检查网络后刷新重试（' + (lastErr?.message || lastErr) + '）');
+}
+
+let assetsPromise = null;
+function loadAssets() {
+  if (assetsPromise) return assetsPromise;
+  assetsPromise = (async () => {
+    let mod;
+    for (const u of SOURCES.bundle) { try { mod = await import(u); break; } catch (e) { console.warn('bundle source failed', u, e); } }
+    if (!mod) throw new Error('识别程序加载失败，请刷新重试');
+    const simd = await mod.FilesetResolver.isSimdSupported?.() ?? true;
+    const name = simd ? 'vision_wasm_internal' : 'vision_wasm_nosimd_internal';
+    const [wasm, model] = await Promise.all([
+      fetchFirst(SOURCES.wasm.map((b) => `${b}/${name}.wasm`), 'wasm'),
+      fetchFirst(SOURCES.model, 'model'),
+    ]);
+    const base = wasm.url.slice(0, wasm.url.lastIndexOf('/'));
+    const fileset = {
+      wasmLoaderPath: `${base}/${name}.js`,
+      wasmBinaryPath: URL.createObjectURL(new Blob([wasm.data], { type: 'application/wasm' })),
+    };
+    return { mod, fileset, model: new Uint8Array(await model.data.arrayBuffer()) };
+  })();
+  assetsPromise.catch(() => { assetsPromise = null; });
+  return assetsPromise;
+}
+
 async function startCamera(numHands, status) {
   if (!window.isSecureContext || !navigator.mediaDevices?.getUserMedia) throw new Error('当前页面无法使用摄像头（需要 HTTPS 链接）');
   if (!stream || stream.choice !== game.camChoice || !stream.active) {
@@ -498,15 +558,18 @@ async function startCamera(numHands, status) {
     await openStream(game.camChoice);
   }
   if (!landmarker) {
-    status('正在加载手部识别模型（首次约 8MB）…');
-    const { FilesetResolver, HandLandmarker } = await import('./vendor/vision_bundle.mjs');
-    const fileset = await FilesetResolver.forVisionTasks(new URL('./vendor/wasm', import.meta.url).href);
-    const opts = (delegate) => ({
-      baseOptions: { modelAssetPath: new URL('./models/hand_landmarker.task', import.meta.url).href, delegate },
-      runningMode: 'VIDEO', numHands, minHandDetectionConfidence: 0.5, minHandPresenceConfidence: 0.5, minTrackingConfidence: 0.5,
-    });
-    try { landmarker = await HandLandmarker.createFromOptions(fileset, opts('GPU')); }
-    catch (e) { console.warn('GPU delegate failed, using CPU', e); landmarker = await HandLandmarker.createFromOptions(fileset, opts('CPU')); }
+    const tick = setInterval(() => status(`正在加载手部识别模型… ${progressPct()}%`), 250);
+    try {
+      const { mod, fileset, model } = await loadAssets();
+      status('正在初始化识别引擎…');
+      const opts = (delegate) => ({
+        baseOptions: { modelAssetBuffer: model, delegate },
+        runningMode: 'VIDEO', numHands, minHandDetectionConfidence: 0.5, minHandPresenceConfidence: 0.5, minTrackingConfidence: 0.5,
+      });
+      clearInterval(tick);
+      try { landmarker = await mod.HandLandmarker.createFromOptions(fileset, opts('GPU')); }
+      catch (e) { console.warn('GPU delegate failed, using CPU', e); landmarker = await mod.HandLandmarker.createFromOptions(fileset, opts('CPU')); }
+    } finally { clearInterval(tick); }
     game.numHands = numHands;
   } else if (game.numHands !== numHands) { await landmarker.setOptions({ numHands }); game.numHands = numHands; }
 }
@@ -1138,3 +1201,5 @@ Object.assign(window.__sp, { begin, toMenu, enterGame, onHands, get landmarker()
 resize();
 startMatch();
 requestAnimationFrame(frame);
+// Start the ~8MB download while the player reads the menu; skip it when the device has no camera API at all.
+if (window.isSecureContext && navigator.mediaDevices?.getUserMedia) setTimeout(() => loadAssets().catch(() => {}), 600);
