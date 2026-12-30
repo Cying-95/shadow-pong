@@ -2,7 +2,9 @@
 
 在浏览器里用手掌操纵皮影人打乒乓球。识别全部在本地浏览器运行，画面不上传：MediaPipe Pose Landmarker 从手臂和身体定位手（戴手套也能用），Hand Landmarker 在能看清手指时提高精度并识别握拳。
 
-在线玩：https://fruitrabbit.github.io/shadow-pong/
+本副本的 GitHub Pages 地址（启用后生效）：https://cying-95.github.io/shadow-pong/
+
+修改本仓库 main 分支上的 game.js 或 index.html 后，等待 Pages 部署完成，刷新上面的页面即可测试。
 
 - 单人：举手对战电脑（三档难度）
 - 双人：两人并排，各用一只手同屏对打
