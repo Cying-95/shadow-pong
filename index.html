@@ -11,7 +11,7 @@
   * { box-sizing:border-box; }
   html,body { margin:0; height:100%; background:#3a2412; overflow:hidden; font-family:system-ui,-apple-system,"PingFang SC","Microsoft YaHei",sans-serif; color:var(--ink); }
   canvas#game { position:fixed; inset:0; display:block; touch-action:none; }
-  video#cam { display:none !important; }
+  video#cam { position:fixed; width:1px; height:1px; opacity:0; pointer-events:none; }
   .overlay { position:fixed; inset:0; display:flex; align-items:center; justify-content:center; background:rgba(30,15,5,.35); z-index:10; padding:16px; }
   .hidden { display:none !important; }
   .card { position:relative; width:min(560px,100%); max-height:100%; overflow:auto; background:
@@ -74,6 +74,10 @@
       <label>摄像头 <select id="camSel"><option value="default">默认摄像头</option></select></label>
       <label class="chk"><input type="checkbox" id="mirror" checked> 镜像画面</label>
     </div>
+    <div class="camrow">
+      <label>追踪模式 <select id="trackingMode"><option value="bare">裸手 · AI 识别</option><option value="glove">黑手套 · 白点增强</option></select></label>
+    </div>
+    <p id="gloveHelp" class="tips hidden">贴 8 枚哑光白色圆点：五指指尖各 1 枚（8–10 mm），手背靠食指、小指根各 1 枚，手腕中央 1 枚（14–16 mm）。手背朝镜头，五指向上张开，拇指明显低于小指，静止约 1 秒完成校准。双人各占镜头一半；避免亮色背景和额外白点。</p>
     <div class="btns">
       <button id="b1p">单人 · 五指操纵皮影</button>
       <button id="b2p" class="alt">双人 · 一人一只手</button>
@@ -83,13 +87,13 @@
       <li><b>拇指</b>：转头、点头；<b>食指</b>：控制后侧手臂</li>
       <li><b>中指</b>：前侧手臂和球拍，移动中指指尖击球</li>
       <li><b>无名指</b>：左腿；<b>小指</b>：右腿。弯曲或抬起手指，皮影跟着活动</li>
-      <li>五指单独控制需要看清指尖，建议光线充足、手指自然张开、不戴厚手套</li>
+      <li>五指单独控制需要看清指尖，建议光线均匀、手指自然张开；黑手套请使用白点增强模式</li>
       <li>双人：两人并排，各伸出一只手。真人视频不显示，只有微微透光的手指影子</li>
       <li>先得 7 分获胜。手部识别仅在本地浏览器运行，摄像头画面不上传</li>
     </ul>
     <div id="status"></div>
     <div id="inapp" class="hidden"></div>
-    <div class="foot">五指控制需要手部关键点识别，首次加载模型后即可体验 · 推荐桌面 Chrome / Edge</div>
+    <div class="foot">裸手模式首次加载模型；白点模式无需下载模型 · 推荐桌面 Chrome / Edge</div>
   </div>
 </div>
 
@@ -107,6 +111,7 @@
 <div id="toolbar" class="hidden">
   <button id="menuBtn">返回菜单</button>
   <button id="camBtn">切换摄像头</button>
+  <button id="recalibrateBtn" class="hidden">重新校准</button>
   <button id="fsBtn">全屏</button>
 </div>
 <div id="toast"></div>
