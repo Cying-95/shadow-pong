@@ -1,3 +1,4 @@
+import { flatTargets, planeJoint, contactPart, HEAD_R } from './flat-rig.mjs';
 import { drawLeatherPuppet, drawTheatreTable } from './shadow-art.mjs';
 import stageBackground from './stage-background.mjs';
 import { GloveTracker, detectMarkers, HOLD_MS } from './glove-tracker.mjs';
@@ -151,9 +152,11 @@ function buildBg() {
 
 // ---------- State ----------
 function makePlayer(side) {
-  const facing = side === 0 ? 1 : -1, home = { x: side ? 1290 : 310, y: 540 };
+  const facing = side === 0 ? 1 : -1, home = { x: side ? 1125 : 475, y: 540 };
+  const center={x:side?1280:320,y:520};
+  const flat=flatTargets(center,null,null,facing,ZONES[side]);
   return {
-    side, facing, ai: true, score: 0, home,
+    side, facing, ai: true, score: 0, home, center, centerTarget:null, flat, flatTarget:null, neutral:null, prevHead:{...flat.head}, headVel:{x:0,y:0}, headFlash:0, headServeArmed:false, mouseHead:null, headPaused:false,
     target: { ...home }, pad: { ...home }, prevPad: { ...home }, vel: { x: 0, y: 0 },
     angle: -Math.PI / 2 + 0.35 * facing, angleTarget: -Math.PI / 2 + 0.35 * facing,
     hip: { x: side ? 1300 : 300, y: HIP_Y }, hipVx: 0, walk: 0, lean: 0,
@@ -194,17 +197,17 @@ function setupServe() {
   game.rally = 0; game.rallyTime = 0;
   game.serveSpot = game.server === 0 ? { x: 400, y: 470 } : { x: 1200, y: 470 };
   ball.x = game.serveSpot.x; ball.y = game.serveSpot.y; ball.vx = ball.vy = 0; ball.trail = [];
-  for (const p of P) { p.plan = null; p.serveArmed = false; }
+  for (const p of P) { p.plan = null; p.serveArmed = false; p.headServeArmed = false; }
 }
 
 function startMatch() {
   P[0].ai = game.mode === 'demo';
   P[1].ai = game.mode !== '2p';
-  for (const p of P) { p.score = 0; p.fx.reset(); p.fy.reset(); p.rig = null; p.handSeen = 0; p.fingerSeen = 0; p.tauntTime = 0; p.bubble = null; p.lost = !p.ai && game.input === 'camera'; }
+  for (const p of P) { p.score = 0; p.fx.reset(); p.fy.reset(); p.rig = null; p.neutral = null; p.flatTarget = null; p.centerTarget = null; p.mouseHead = null; p.headFlash = 0; p.headSnap=true; p.target = {...p.home}; p.pad = {...p.home}; p.headPaused = false; p.handSeen = 0; p.fingerSeen = 0; p.tauntTime = 0; p.bubble = null; p.lost = !p.ai && game.input === 'camera'; }
   game.server = 0; game.longest = 0; game.log = []; game.msg = null; game.floats = [];
   setupServe();
   if (game.input === 'camera' && game.trackingMode === 'glove') resetGloves();
-  if (game.mode !== 'demo' && !(game.input === 'camera' && game.trackingMode === 'glove')) showMsg(game.input === 'camera' ? '伸开五指，唤醒皮影' : '开球！', game.input === 'camera' ? '拇指管头 · 食指管左臂 · 中指挥拍 · 无名指与小指管双腿' : '移动鼠标或手指控制球拍', 3.0);
+  if (game.mode !== 'demo' && !(game.input === 'camera' && game.trackingMode === 'glove')) showMsg(game.input === 'camera' ? '伸开五指，唤醒皮影' : '开球！', game.input === 'camera' ? '拇指顶球 · 食指左臂 · 中指挥拍 · 无名指与小指控制双腿' : '鼠标控球拍 · 按住 Shift 控头顶球', 3.0);
   log('match start');
 }
 
@@ -233,23 +236,25 @@ function hitBall(p, power) {
   ball.vx = vx; ball.vy = vy; ball.spin = dir * (6 + power * 16);
 }
 
-function doHit(p) {
+function doHit(p, part = 'paddle') {
   const inc = Math.hypot(ball.vx, ball.vy);
   let power;
   if (p.ai) { const d = DIFF[game.difficulty]; power = rand(d.pow[0], d.pow[1]); }
   else {
-    const fwd = Math.max(0, p.vel.x * p.facing), sp = Math.hypot(p.vel.x, p.vel.y);
+    const v = part === 'head' ? p.headVel : p.vel;
+    const fwd = Math.max(0, v.x * p.facing), sp = Math.hypot(v.x, v.y);
     power = clamp(0.1 + fwd / 1500 + sp / 5000 + inc / 6000, 0, 1);
   }
   const wasServe = game.state === 'serve';
   hitBall(p, power);
   game.state = 'rally'; game.lastHitter = p.side; game.bounces = [0, 0]; game.netTouched = false;
   if (!wasServe) game.rally++;
-  p.flash = 1; sfx.hit(power);
+  if(part === 'head') { p.headFlash = 1; if(game.mode !== 'demo') floatText(ball.x,ball.y-55,'头球！',INK,38); } else p.flash = 1;
+  sfx.hit(power);
   spawnInk(ball.x, ball.y, 8 + Math.round(power * 12), p.facing);
   if (power > 0.74) { game.shake = 6 + 8 * power; floatText(ball.x, ball.y - 50, 'SMASH!'); }
   const who = game.mode === '2p' ? (p.side ? 'P2' : 'P1') : (p.ai ? 'CPU' : 'player');
-  log(`${who} ${wasServe ? 'serve' : 'return'} ok  pow ${(power * 100) | 0}`);
+  log(`${who} ${wasServe ? 'serve' : 'return'} ${part} ok  pow ${(power * 100) | 0}`);
   for (const q of P) if (q.ai && q !== p) { q.plan = null; q.planDelay = DIFF[game.difficulty].react; }
 }
 
@@ -361,26 +366,31 @@ function updatePlayer(p, dt) {
   p.prevPad = { ...p.pad };
   const k = p.ai ? 1 : 1 - Math.exp(-30 * dt);
   p.pad.x += (p.target.x - p.pad.x) * k; p.pad.y += (p.target.y - p.pad.y) * k;
-  p.pad.x = clamp(p.pad.x, z.x0, z.x1); p.pad.y = clamp(p.pad.y, z.y0, z.y1);
+  p.pad.x = clamp(p.pad.x, z.x0, z.x1); p.pad.y = clamp(p.pad.y, p.flatTarget ? 145 : z.y0, z.y1);
   const ivx = (p.pad.x - p.prevPad.x) / dt, ivy = (p.pad.y - p.prevPad.y) / dt;
   p.vel.x = lerp(p.vel.x, ivx, 0.5); p.vel.y = lerp(p.vel.y, ivy, 0.5);
   p.angle += (p.angleTarget - p.angle) * (1 - Math.exp(-12 * dt));
-  const hipTx = clamp(p.pad.x - 175 * p.facing, z.hip0, z.hip1), oldX = p.hip.x;
-  p.hip.x += (hipTx - p.hip.x) * (1 - Math.exp(-6 * dt));
-  p.hipVx = (p.hip.x - oldX) / dt;
-  p.walk += Math.abs(p.hipVx) * dt * 0.045;
-  const crouch = clamp((p.pad.y - 600) * 0.3, -8, 42);
-  p.hip.y += (HIP_Y + crouch - p.hip.y) * (1 - Math.exp(-8 * dt));
-  const leanT = clamp(((p.pad.x - p.hip.x) * p.facing - 170) * 0.0022 + (p.pad.y < 380 ? -0.06 : 0), -0.15, 0.24);
-  p.lean += (leanT - p.lean) * (1 - Math.exp(-6 * dt));
-  p.hand = { x: p.pad.x - Math.cos(p.angle) * HANDLE, y: p.pad.y - Math.sin(p.angle) * HANDLE };
-  p.shoulder = localToWorld(p, 14, -158);
-  const S = p.shoulder, dx = p.hand.x - S.x, dy = p.hand.y - S.y, d = Math.max(20, Math.hypot(dx, dy));
-  if (d >= L1 + L2 - 1) p.elbow = { x: S.x + dx * L1 / (L1 + L2), y: S.y + dy * L1 / (L1 + L2) + 4 };
-  else {
-    const a = Math.acos(clamp((L1 * L1 + d * d - L2 * L2) / (2 * L1 * d), -1, 1)), base = Math.atan2(dy, dx), ang = base + a * p.facing;
-    p.elbow = { x: S.x + Math.cos(ang) * L1, y: S.y + Math.sin(ang) * L1 };
+  // The palm moves the whole puppet, but no individual finger drags the torso.
+  // AI/mouse have a neutral spread stance and retain direct paddle steering.
+  const fallbackCenter={x:clamp(p.pad.x-p.facing*158,z.x0+175,z.x1-175),y:clamp(p.pad.y+85,330,640)};
+  const centerTarget=p.centerTarget||fallbackCenter, torsoK=1-Math.exp(-15*dt);
+  p.center.x=lerp(p.center.x,centerTarget.x,torsoK);
+  p.center.y=lerp(p.center.y,centerTarget.y,torsoK);
+  p.hip={x:p.center.x,y:p.center.y+82};p.lean=0;
+  const wanted=p.flatTarget||flatTargets(p.center,null,null,p.facing,z);
+  if(p.mouseHead) wanted.head=p.mouseHead;
+  p.prevHead={...p.flat.head};
+  for(const name of ['head','back','footA','footB']){
+    const point=p.flat[name], target=wanted[name];
+    point.x=lerp(point.x,target.x,p.headSnap?1:k); point.y=lerp(point.y,target.y,p.headSnap?1:k);
   }
+  p.flat.paddle={...p.pad};
+  if(p.headSnap){p.prevHead={...p.flat.head};p.headSnap=false;}
+  p.headVel={x:(p.flat.head.x-p.prevHead.x)/dt,y:(p.flat.head.y-p.prevHead.y)/dt};
+  p.hand = { x: p.pad.x - Math.cos(p.angle) * HANDLE, y: p.pad.y - Math.sin(p.angle) * HANDLE };
+  p.shoulder=localToWorld(p,18,-148);
+  p.elbow=planeJoint(p.shoulder,p.hand,35*p.facing);
+  p.headFlash=Math.max(0,p.headFlash-dt*3);
   p.flash = Math.max(0, p.flash - dt * 3);
   p.tauntTime = Math.max(0, p.tauntTime - dt);
   p.angry = Math.max(0, p.angry - dt);
@@ -427,8 +437,9 @@ function physics(dt) {
     if (game.state === 'rally') {
       for (const p of P) {
         if (!canHit(p)) continue;
-        const c = { x: lerp(p.prevPad.x, p.pad.x, s), y: lerp(p.prevPad.y, p.pad.y, s) };
-        if (dist(c, ball) < PADDLE_R + BALL_R + (p.ai ? 3 : 18)) { doHit(p); break; }
+        if(p.lost && !p.ai && game.input==='camera') continue;
+        const part=contactPart(ball,p.pad,p.headPaused?null:p.flat.head,PADDLE_R+(p.ai?3:18),BALL_R,{paddle:p.prevPad,head:p.prevHead},s);
+        if(part){doHit(p,part);break;}
       }
     }
   }
@@ -439,7 +450,7 @@ function update(dt, now) {
   game.time += dt;
   for (const p of P) {
     if (p.ai) aiUpdate(p, dt);
-    else if (game.input === 'camera') { p.lost = !p.handSeen || now - p.handSeen > (game.trackingMode === 'glove' ? HOLD_MS : 450) || (game.trackingMode === 'glove' && ['lost','calibrating'].includes(gloves[p.side].status)); if (now - p.fingerSeen > 650) p.rig = null; }
+    else if (game.input === 'camera') { p.lost = !p.handSeen || now - p.handSeen > (game.trackingMode === 'glove' ? HOLD_MS : 450) || (game.trackingMode === 'glove' && ['lost','calibrating'].includes(gloves[p.side].status)); if (now - p.fingerSeen > 650) { p.rig = null; p.headPaused=true; } }
     else p.lost = false;
   }
   for (const p of P) updatePlayer(p, dt);
@@ -456,9 +467,14 @@ function update(dt, now) {
     game.serveTimer += dt;
     ball.x = game.serveSpot.x; ball.y = game.serveSpot.y + Math.sin(game.time * 3) * 10; ball.vx = ball.vy = 0;
     const d = dist(sp.pad, ball), r = PADDLE_R + BALL_R + (sp.ai ? 3 : 18);
+    const hd=dist(sp.flat.head,ball),hr=HEAD_R+BALL_R;
     if (d > r + 25) sp.serveArmed = true;
+    if (hd > hr+25) sp.headServeArmed=true;
     if (sp.ai) sp.serveArmed = true;
-    if (game.serveTimer > 0.35 && sp.serveArmed && d < r && !(game.input === 'camera' && sp.lost && !sp.ai)) doHit(sp);
+    if (game.serveTimer > 0.35 && !(game.input === 'camera' && sp.lost && !sp.ai)) {
+      if(sp.serveArmed && d<r) doHit(sp,'paddle');
+      else if(sp.headServeArmed && hd<hr && !sp.headPaused) doHit(sp,'head');
+    }
   } else {
     physics(dt);
     if (game.state === 'rally') game.rallyTime += dt;
@@ -477,8 +493,8 @@ function resetGloves() {
   for (const tracker of gloves) tracker.reset();
   for (const p of P) {
     if (p.ai) continue;
-    p.handSeen = 0; p.fingerSeen = 0; p.lost = true; p.rig = null;
-    p.fx.reset(); p.fy.reset(); p.target = { ...p.pad }; p.serveArmed = false;
+    p.handSeen = 0; p.fingerSeen = 0; p.lost = true; p.rig = null; p.neutral=null;p.flatTarget=null;p.centerTarget=null;p.headPaused=true;p.headSnap=true;
+    p.fx.reset(); p.fy.reset(); p.target = { ...p.pad }; p.serveArmed = false;p.headServeArmed=false;
   }
 }
 function trackGloves(now) {
@@ -500,12 +516,12 @@ function trackGloves(now) {
       continue;
     }
     if (wasLost) {
-      p.fx.reset(); p.fy.reset(); p.serveArmed = false;
+      p.fx.reset(); p.fy.reset(); p.serveArmed = false; p.headServeArmed=false;
     }
     applyHand(p, { ...handInfo(lm), key: 'glove'+p.side, src: 'white markers' },
       game.mode === '2p' ? RANGE_2P[p.side] : RANGE_1P, now, []);
     // Resume without a synthetic high-speed paddle sweep after a long dropout.
-    if (wasLost) { p.pad = { ...p.target }; p.prevPad = { ...p.pad }; p.vel = {x:0,y:0}; }
+    if (wasLost) { p.pad = { ...p.target }; p.prevPad = { ...p.pad }; p.vel = {x:0,y:0}; if(p.flatTarget){p.flat=structuredClone(p.flatTarget);p.prevHead={...p.flat.head};p.headVel={x:0,y:0};} }
   }
 }
 let handLm = null, poseLm = null, stream = null, lastVT = -1, inferMs = 0, trackCount = 0, trackHz = 0, frameNo = 0, needTap = false;
@@ -864,13 +880,22 @@ function pickFor(p, cands, now) {
 function applyHand(p, info, ur, now, others) {
   if (!info) return;
   const z = ZONES[p.side], vr = [0.12, 0.85];
-  if (info.lm) { p.rig = makeFingerRig(info.lm); p.fingerSeen = now; }
-  // Middle fingertip steers the playing arm and racket; palm works as fallback.
-  const aimU = info.lm ? mirrorX(info.lm[12].x) : info.u;
-  const aimV = info.lm ? info.lm[12].y : info.v;
-  const nx = clamp((aimU - ur[0]) / (ur[1] - ur[0]), 0, 1), ny = clamp((aimV - vr[0]) / (vr[1] - vr[0]), 0, 1);
-  p.target.x = p.fx.filter(lerp(z.x0, z.x1, nx), now);
-  p.target.y = p.fy.filter(lerp(z.y0, z.y1, ny), now);
+  if(info.lm){
+    if(p.lost||p.headPaused) p.headSnap=true;
+    p.rig=makeFingerRig(info.lm);p.fingerSeen=now;p.headPaused=false;
+    if(!p.neutral) p.neutral=structuredClone(p.rig.offsets);
+    const palm=p.rig.palm;
+    const nx=clamp((palm.x-ur[0])/(ur[1]-ur[0]),0,1),ny=clamp((palm.y-vr[0])/(vr[1]-vr[0]),0,1);
+    p.centerTarget={x:lerp(z.x0+65,z.x1-65,nx),y:lerp(280,690,ny)};
+    p.flatTarget=flatTargets(p.centerTarget,p.rig.offsets,p.neutral,p.facing,z);
+    p.target.x=p.fx.filter(p.flatTarget.paddle.x,now);
+    p.target.y=p.fy.filter(p.flatTarget.paddle.y,now);
+  } else if (!p.flatTarget) {
+    // Pose-only fallback can move the paddle, never invent five fingers.
+    p.target.x=p.fx.filter(lerp(z.x0,z.x1,clamp((info.u-ur[0])/(ur[1]-ur[0]),0,1)),now);
+    p.target.y=p.fy.filter(lerp(z.y0,z.y1,clamp((info.v-vr[0])/(vr[1]-vr[0]),0,1)),now);
+    p.headPaused=true;
+  }
   p.lastU = info.u; p.lastV = info.v; p.handSeen = now; p.lost = false; p.trackKey = info.key; p.src = info.src;
   p.angleTarget = clamp(info.roll, -Math.PI / 2 - 0.9, -Math.PI / 2 + 0.9) + 0.3 * p.facing + (p.rig?.frontArm.swing || 0);
   // Taunt: a fist (needs visible fingers) or, glove-friendly, the other hand raised above the head.
@@ -889,6 +914,7 @@ function applyHand(p, info, ur, now, others) {
 function makeFingerRig(lm) {
   const at = (i) => ({ x: mirrorX(lm[i].x), y: lm[i].y });
   const wrist = at(0);
+  const palm = {x:(wrist.x+at(5).x+at(17).x)/3,y:(wrist.y+at(5).y+at(17).y)/3};
   const width = Math.max(0.045, Math.hypot(at(5).x - at(17).x, at(5).y - at(17).y));
   const relative = (tip, base) => {
     const a = at(tip), b = at(base);
@@ -906,7 +932,8 @@ function makeFingerRig(lm) {
   const ring = relative(16, 13), pinky = relative(20, 17);
   const ringCurl = curl(16, 14, 13), pinkyCurl = curl(20, 18, 17);
   return {
-    points: lm.map((q) => ({ x: mirrorX(q.x), y: q.y })), wrist,
+    points: lm.map((q) => ({ x: mirrorX(q.x), y: q.y })), wrist,palm,
+    offsets:{head:thumb,back:index,paddle:middle,footA:ring,footB:pinky},
     head: { x: clamp(thumb.x * 12, -22, 22), y: clamp(thumb.y * 10, -18, 20),
             tilt: clamp(thumb.x * 0.42 + thumb.y * 0.07, -0.6, 0.6) },
     backArm: { x: clamp(-48 + index.x * 35, -140, 55),
@@ -1206,7 +1233,7 @@ function drawHUD(c, now) {
     c.textAlign = 'center'; c.font = `600 30px ${FX}`; c.fillStyle = 'rgba(36,20,10,0.85)';
     const lost = game.input === 'camera' && P[game.server].lost;
     const who = game.mode === '2p' ? `${nameOf(game.server)} serves` : 'Your serve';
-    c.fillText(lost ? 'Raise your palm in front of the camera' : `${who}: tap the ball with your paddle`, 800, 200);
+    c.fillText(lost ? 'Raise your palm in front of the camera' : `${who}: tap the ball with your paddle or head`, 800, 200);
   }
   if (!demo && game.input === 'camera' && game.trackingMode === 'glove') {
     c.save(); c.textAlign = 'center'; c.textBaseline = 'middle'; c.font = '600 25px system-ui';
@@ -1392,6 +1419,8 @@ function toWorld(e) { const dpr = canvas.width / canvas.clientWidth; return { x:
 function pointerAim(e) {
   if (game.input !== 'mouse' || P[0].ai) return;
   const w = toWorld(e), lift = e.pointerType === 'touch' ? 70 : 0;
+  if(e.shiftKey){const z=ZONES[0];P[0].mouseHead={x:clamp(w.x,z.x0,z.x1),y:clamp(w.y,120,z.y1)};return;}
+  P[0].mouseHead=null;
   P[0].target.x = w.x; P[0].target.y = w.y - lift;
   P[0].angleTarget = -Math.PI / 2 + 0.35 + clamp(P[0].vel.x / 2500, -0.5, 0.5);
 }
@@ -1431,7 +1460,7 @@ async function begin(mode) {
 function enterGame() {
   $('menu').classList.add('hidden'); $('over').classList.add('hidden'); $('toolbar').classList.remove('hidden');
   $('camBtn').classList.toggle('hidden', game.input !== 'camera');
-  $('recalibrateBtn').classList.toggle('hidden', game.input !== 'camera' || game.trackingMode !== 'glove');
+  $('recalibrateBtn').classList.toggle('hidden', game.input !== 'camera');
   startMatch();
 }
 function toMenu() {
@@ -1460,7 +1489,7 @@ $('recalibrateBtn').addEventListener('click', resetGloves);
 $('trackingMode').addEventListener('change', e => $('gloveHelp').classList.toggle('hidden', e.target.value !== 'glove'));
 $('fsBtn').addEventListener('click', toggleFullscreen);
 $('camSel').addEventListener('change', (e) => { game.camChoice = e.target.value; });
-$('mirror').addEventListener('change', (e) => { game.mirror = e.target.checked; for (const p of P) { p.fx.reset(); p.fy.reset(); } });
+$('mirror').addEventListener('change', (e) => { game.mirror = e.target.checked; for (const p of P) { p.fx.reset(); p.fy.reset(); p.neutral=null; } });
 navigator.mediaDevices?.addEventListener?.('devicechange', () => populateCams().catch(() => {}));
 // iOS blocks video.play() outside a tap in some cases, and pauses the camera when the page is backgrounded.
 document.addEventListener('pointerdown', () => { if (needTap) playVideo(); }, true);
