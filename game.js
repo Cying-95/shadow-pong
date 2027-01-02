@@ -1,3 +1,5 @@
+import { drawLeatherPuppet, drawTheatreTable } from './shadow-art.mjs';
+import stageBackground from './stage-background.mjs';
 import { GloveTracker, detectMarkers, HOLD_MS } from './glove-tracker.mjs';
 // 皮影乒乓 · Shadow-puppet ping pong driven by in-browser 2D hand tracking (MediaPipe HandLandmarker).
 const W = 1600, H = 900;
@@ -101,6 +103,9 @@ const sfx = {
 const canvas = $('game'), ctx = canvas.getContext('2d');
 const layer = document.createElement('canvas'), lctx = layer.getContext('2d');
 const bg = document.createElement('canvas');
+const stageImage = new Image();
+stageImage.onload = () => buildBg();
+stageImage.src = stageBackground;
 let view = { s: 1, ox: 0, oy: 0 };
 let lowQ = false, slowFrames = 0;
 
@@ -124,61 +129,24 @@ function resize() {
 function buildBg() {
   bg.width = canvas.width; bg.height = canvas.height;
   const b = bg.getContext('2d'), { s, ox, oy } = view;
-  b.setTransform(1, 0, 0, 1, 0, 0);
-  const cx = ox + 800 * s, cy = oy + 360 * s, R = Math.max(bg.width, bg.height) * 0.75;
-  const g = b.createRadialGradient(cx, cy, 0, cx, cy, R);
-  g.addColorStop(0, '#fff2c8'); g.addColorStop(0.4, '#efcf91'); g.addColorStop(0.75, '#ca9756'); g.addColorStop(1, '#684320');
-  b.fillStyle = g; b.fillRect(0, 0, bg.width, bg.height);
-  b.setTransform(s, 0, 0, s, ox, oy);
-  const rnd = mulberry32(11);
-  const ridges = [
-    { base: 470, amp: 170, col: [125, 88, 52], a: 0.16, blur: 7 },
-    { base: 560, amp: 130, col: [100, 68, 40], a: 0.2, blur: 4 },
-    { base: 650, amp: 90, col: [82, 54, 32], a: 0.22, blur: 2.5 },
-  ];
-  for (const r of ridges) {
-    const ph = [rnd() * 6, rnd() * 6, rnd() * 6, rnd() * 6];
-    b.filter = `blur(${(r.blur * s).toFixed(1)}px)`;
-    const gr = b.createLinearGradient(0, r.base - r.amp, 0, FLOOR);
-    gr.addColorStop(0, `rgba(${r.col},${r.a})`); gr.addColorStop(0.6, `rgba(${r.col},${r.a * 0.6})`); gr.addColorStop(1, `rgba(${r.col},0)`);
-    b.fillStyle = gr; b.beginPath(); b.moveTo(-900, H + 60);
-    for (let x = -900; x <= 2500; x += 8) {
-      const n = 0.5 * Math.sin(x * 0.0042 + ph[0]) + 0.3 * Math.sin(x * 0.011 + ph[1]) + 0.14 * Math.sin(x * 0.029 + ph[2]) + 0.06 * Math.sin(x * 0.07 + ph[3]);
-      b.lineTo(x, r.base - r.amp * Math.pow(Math.max(0, n + 0.55) / 1.55, 1.6) * 1.4);
-    }
-    b.lineTo(2500, H + 60); b.closePath(); b.fill();
+  const cx=ox+800*s, cy=oy+420*s;
+  b.fillStyle='#815127'; b.fillRect(0,0,bg.width,bg.height);
+  if(stageImage.complete && stageImage.naturalWidth) {
+    // One continuous theatre screen, even when the viewport is not 16:9.
+    const k=Math.max(bg.width/stageImage.naturalWidth,bg.height/stageImage.naturalHeight);
+    b.filter='saturate(.77)';
+    b.drawImage(stageImage,(bg.width-stageImage.naturalWidth*k)/2,(bg.height-stageImage.naturalHeight*k)/2,stageImage.naturalWidth*k,stageImage.naturalHeight*k);
+    b.filter='none';
+  } else {
+    const g=b.createRadialGradient(cx,cy,0,cx,cy,Math.max(bg.width,bg.height)*.67);
+    g.addColorStop(0,'#fff8d6');g.addColorStop(.48,'#e7bc74');g.addColorStop(1,'#805026');
+    b.fillStyle=g;b.fillRect(0,0,bg.width,bg.height);
   }
-  b.filter = 'none';
-  // a few flying birds and a pale moon, ink-wash style
-  b.fillStyle = 'rgba(255,248,225,0.35)'; b.beginPath(); b.arc(1240, 170, 46, 0, Math.PI * 2); b.fill();
-  b.strokeStyle = 'rgba(60,40,20,0.35)'; b.lineWidth = 2;
-  for (const [x, y, k] of [[560, 190, 1], [600, 172, 0.8], [640, 200, 0.7]]) {
-    b.beginPath(); b.moveTo(x - 10 * k, y - 4 * k); b.quadraticCurveTo(x - 4 * k, y - 8 * k, x, y); b.quadraticCurveTo(x + 4 * k, y - 8 * k, x + 10 * k, y - 4 * k); b.stroke();
-  }
-  // floor band
-  const fg = b.createLinearGradient(0, FLOOR - 20, 0, H + 40);
-  fg.addColorStop(0, 'rgba(70,40,18,0)'); fg.addColorStop(0.3, 'rgba(70,40,18,0.35)'); fg.addColorStop(1, 'rgba(50,28,12,0.6)');
-  b.fillStyle = fg; b.fillRect(-900, FLOOR - 20, 3400, 4000);
-  // Thin suspension lines behind the puppets, inspired by the reference stage.
-  b.strokeStyle = 'rgba(63,43,24,0.29)'; b.lineWidth = 1.8;
-  for (const [x, end] of [[290,280],[585,420],[1010,415],[1325,300]]) {
-    b.beginPath(); b.moveTo(x,-40); b.lineTo(x,end); b.stroke();
-  }
-  // seal stamp
-  b.save(); b.translate(1528, 818); b.rotate(0.06);
-  b.fillStyle = 'rgba(168,38,27,0.78)'; b.fillRect(-24, -24, 48, 48);
-  b.fillStyle = 'rgba(250,230,195,0.92)'; b.font = `700 19px ${BRUSH}`; b.textAlign = 'center'; b.textBaseline = 'middle';
-  b.fillText('皮', 0, -10); b.fillText('影', 0, 11); b.restore();
-  // paper grain (canvas space)
-  b.setTransform(1, 0, 0, 1, 0, 0);
-  const n = Math.floor((bg.width * bg.height) / 900);
-  for (let i = 0; i < n; i++) {
-    b.fillStyle = `rgba(${rnd() < 0.5 ? '90,60,30' : '255,245,220'},${(rnd() * 0.07).toFixed(3)})`;
-    const r = rnd() * 2 + 0.5; b.fillRect(rnd() * bg.width, rnd() * bg.height, r, r);
-  }
-  const vg = b.createRadialGradient(cx, cy, R * 0.45, cx, cy, R * 1.05);
-  vg.addColorStop(0, 'rgba(40,20,5,0)'); vg.addColorStop(1, 'rgba(30,14,4,0.55)');
-  b.fillStyle = vg; b.fillRect(0, 0, bg.width, bg.height);
+  // Real rear lighting: warm, almost-white core diffusing through the paper.
+  const g=b.createRadialGradient(cx,cy,25*s,cx,cy,650*s);
+  g.addColorStop(0,'rgba(255,255,232,.78)');g.addColorStop(.36,'rgba(255,248,210,.42)');
+  g.addColorStop(.72,'rgba(255,231,176,.07)');g.addColorStop(1,'rgba(255,221,170,0)');
+  b.fillStyle=g;b.fillRect(0,0,bg.width,bg.height);
 }
 
 // ---------- State ----------
@@ -1208,7 +1176,7 @@ function drawHUD(c, now) {
     if (p.ai || demo) continue;
     const mine = canHit(p) && (game.state === 'serve' || ball.vx * p.facing < 0);
     c.save(); c.setLineDash([6, 7]); c.lineDashOffset = -now * 0.03;
-    c.strokeStyle = mine ? 'rgba(20,150,140,0.95)' : 'rgba(40,24,12,0.35)'; c.lineWidth = mine ? 3 : 2;
+    c.strokeStyle = mine ? 'rgba(100,74,38,0.65)' : 'rgba(40,24,12,0.2)'; c.lineWidth = mine ? 2 : 1.5;
     c.beginPath(); c.arc(p.pad.x, p.pad.y, PADDLE_R + 12, 0, Math.PI * 2); c.stroke(); c.restore();
   }
   // speech bubbles
@@ -1350,18 +1318,21 @@ function drawFingerShadows(c) {
   c.lineCap = 'round'; c.lineJoin = 'round';
   for (const p of P) {
     if (p.ai || !p.rig || p.lost) continue;
-    const ox = p.side ? 1230 : 345, oy = 470, w = p.rig.wrist, zoom = 540;
+    const ox = p.side ? 1260 : 340, oy = 445, w = p.rig.wrist, zoom = 960;
     const pos = (i) => ({ x: ox + (p.rig.points[i].x - w.x) * zoom,
                          y: oy + (p.rig.points[i].y - w.y) * zoom });
-    const palm = [0,5,9,13,17].map(pos);
-    c.save(); c.globalAlpha = 0.105; c.filter = 'blur(13px)';
+    const palm = [0,1,5,9,13,17].map(pos);
+    c.save(); c.globalAlpha = 0.13; c.filter = 'blur(16px)';
     c.fillStyle = '#4c2a13'; c.beginPath();
     palm.forEach((v,i) => i ? c.lineTo(v.x,v.y) : c.moveTo(v.x,v.y));
     c.closePath(); c.fill();
-    c.strokeStyle = '#3d2515'; c.lineWidth = 18;
-    for (const chain of chains) {
-      c.beginPath(); chain.forEach((i,k) => { const v = pos(i); k ? c.lineTo(v.x,v.y) : c.moveTo(v.x,v.y); });
-      c.stroke();
+    c.strokeStyle = '#3d3021';
+    for (const [finger,chain] of chains.entries()) {
+      for (let k=1;k<chain.length;k++){
+        const a=pos(chain[k-1]), b=pos(chain[k]);
+        c.lineWidth=(finger===0?42:37)*(1-(k-1)*.13);
+        c.beginPath();c.moveTo(a.x,a.y);c.lineTo(b.x,b.y);c.stroke();
+      }
     }
     c.restore();
   }
@@ -1384,13 +1355,13 @@ function render(now) {
   const shx = (Math.random() - 0.5) * game.shake, shy = (Math.random() - 0.5) * game.shake;
   lctx.setTransform(1, 0, 0, 1, 0, 0); lctx.clearRect(0, 0, layer.width, layer.height);
   lctx.setTransform(s, 0, 0, s, ox + shx * s, oy + shy * s);
-  drawTable(lctx);
-  for (const p of P) drawPuppet(lctx, p, t);
+  drawTheatreTable(lctx, TABLE, NET_X, NET_TOP, FLOOR);
+  for (const p of P) drawLeatherPuppet(lctx, p, t, {scale: PS, floor: FLOOR, paddleRadius: PADDLE_R});
   drawBall(lctx);
   for (const q of game.particles) { lctx.fillStyle = `rgba(36,20,10,${0.8 * q.life})`; lctx.beginPath(); lctx.arc(q.x, q.y, q.r, 0, Math.PI * 2); lctx.fill(); }
 
   ctx.setTransform(1, 0, 0, 1, 0, 0);
-  if (!lowQ) { ctx.shadowColor = 'rgba(45,22,6,0.55)'; ctx.shadowBlur = 12 * s; }
+  if (!lowQ) { ctx.shadowColor = 'rgba(43,27,14,0.40)'; ctx.shadowBlur = 4 * s; }
   ctx.drawImage(layer, 0, 0);
   ctx.shadowBlur = 0; ctx.shadowColor = 'transparent';
   ctx.setTransform(s, 0, 0, s, ox, oy);
