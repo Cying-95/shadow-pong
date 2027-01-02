@@ -1,3 +1,4 @@
+import { planeJoint, HEAD_R } from './flat-rig.mjs';
 // Original articulated shadow theatre artwork. The game continues to own all
 // kinematics, tracking and collisions; this module only paints them.
 const dark = '#32281f', edge = '#2a2118', gold = '#a68b5d', pale = '#c1a575';
@@ -84,8 +85,10 @@ function boot(c,x,y,angle=0){
   c.restore();
 }
 function head(c,pal,p,t){
-  c.save();c.translate(6+(p.rig?.head.x||0),-174+(p.rig?.head.y||0));
-  c.rotate((p.rig?.head.tilt||0)+Math.sin(t*1.2+p.side)*.025);
+  c.save();
+  // Rotate around the face centre, not the distant torso.
+  c.rotate((p.rig?.head.tilt||0)*.45+Math.sin(t*1.2+p.side)*.025);
+  c.translate(-4,35);
   // A large embroidered cloud crown with silhouetted scalloped cutwork.
   c.save();c.translate(p.side===0?-32:-39,-77);c.rotate(p.side===0?-.82:-.55);c.scale(p.side===0?.91:1,p.side===0?1.02:.93);
   let outline='M 3 31 Q -27 17 -46 -2 Q -70 -17 -78 -39 Q -72 -61 -43 -78 Q -16 -103 9 -107 Q 36 -109 49 -88 Q 60 -63 39 -30 L 12 25 Z';
@@ -142,31 +145,43 @@ function arm(c,a,b,h,pal){
   segment(c,a,b,32,'arm',pal.crown);segment(c,b,h,24,'arm',pal.base);
   pin(c,a.x,a.y,5);pin(c,b.x,b.y,4);ellipse(c,h.x,h.y,9,8,pal.base,edge,2);
 }
-function rods(c,p,scale){
-  const tx=p.hip.x+(6+(p.rig?.head.x||0))*scale*p.facing,ty=p.hip.y+(-320+(p.rig?.head.y||0))*scale;
-  const back=p.rig?.backArm;const bx=p.hip.x+(back?.x||-66)*scale*p.facing,by=p.hip.y+(back?.y||-82)*scale;
-  for(const [x,y,dx] of [[tx,ty,5],[p.hand.x,p.hand.y,8*p.facing],[bx,by,-11*p.facing]]){
-    line(c,[xy(x+dx,-35),xy(x,y)],'rgba(57,42,26,.55)',1.7);
-    line(c,[xy(x+dx+1,-35),xy(x+1,y)],'rgba(216,176,111,.2)',.75);
+function rods(c,p){
+  const f=p.flat;
+  for(const v of [f.head,f.back,p.pad,f.footA,f.footB]){
+    line(c,[xy(v.x,-35),xy(v.x,v.y)],'rgba(57,42,26,.30)',1.15);
   }
 }
-export function drawLeatherPuppet(c,p,t,{scale,floor,paddleRadius}){
+export function drawLeatherPuppet(c,p,t,{scale,paddleRadius}){
   const pal=p.side===0?{base:'#68553a',crown:'#51432e'}:{base:'#786447',crown:'#564735'};
-  rods(c,p,scale);
-  c.save();c.translate(p.hip.x,p.hip.y);c.scale(scale*p.facing,scale);
-  legs(c,p,pal,floor,scale);c.rotate(p.lean);
-  const back=p.rig?.backArm, a=xy(-16,-147),h=xy(back?.x??(-65+Math.sin(t*1.3)*9),back?.y??-65),b=xy((a.x+h.x)*.54-15,(a.y+h.y)*.5-3);
-  arm(c,a,b,h,pal);
-  // A small carved decorative fan in the non-playing hand; no gameplay effect.
-  c.save();c.translate(h.x,h.y);c.rotate(.15);line(c,[xy(-8,0),xy(-47,16)],edge,4);c.restore();
-  torso(c,pal);head(c,pal,p,t);c.restore();
+  const f=p.flat, facing=p.facing, hip=p.hip;
+  const world=(x,y)=>xy(hip.x+x*facing*scale,hip.y+y*scale);
+  rods(c,p);
+  // Draw the limb bones in world space; feet are free points rather than
+  // products of the floor height. Both knees and elbows articulate in 2D.
+  for(const [i,key] of ['footA','footB'].entries()){
+    const a=world(i?16:-16,-6),b=f[key],k=planeJoint(a,b,(i?1:-1)*28*facing);
+    segment(c,a,k,56,'trouser',i?pal.base:pal.crown);
+    segment(c,k,b,47,'trouser',pal.base);pin(c,k.x,k.y,4.5);
+    c.save();c.translate(b.x,b.y);c.scale(facing,1);boot(c,0,0,Math.atan2(b.y-k.y,(b.x-k.x)*facing)-Math.PI/2);c.restore();
+  }
+  const backShoulder=world(-22,-145),backElbow=planeJoint(backShoulder,f.back,-28*facing);
+  arm(c,backShoulder,backElbow,f.back,pal);
+  // Neck stays visually connected to its independently controlled face.
+  const neck=world(0,-162),headBase=xy(f.head.x,f.head.y+30*scale);
+  line(c,[neck,headBase],'#4a3a28',12*scale);
+  line(c,[neck,headBase],'rgba(173,145,91,.58)',3*scale);
+  c.save();c.translate(hip.x,hip.y);c.scale(facing*scale,scale);torso(c,pal);c.restore();
+  c.save();c.translate(f.head.x,f.head.y);c.scale(facing*scale,scale);head(c,pal,p,t);c.restore();
+  pin(c,neck.x,neck.y,4);
   arm(c,p.shoulder,p.elbow,p.hand,pal);
   const ex=p.pad.x-Math.cos(p.angle)*(paddleRadius-4),ey=p.pad.y-Math.sin(p.angle)*(paddleRadius-4);
   line(c,[p.hand,xy(ex,ey)],'#332820',7);
   ellipse(c,p.pad.x,p.pad.y,paddleRadius,paddleRadius,'#322c24','#201c17',2);
-  if(p.flash>0){
-    c.beginPath();c.arc(p.pad.x,p.pad.y,paddleRadius+3+(1-p.flash)*10,0,TAU);c.strokeStyle=`rgba(210,169,91,${p.flash*.7})`;c.lineWidth=2;c.stroke();
-  }
+  const flash=(pt,r,amount)=>{
+    if(amount<=0)return;
+    c.beginPath();c.arc(pt.x,pt.y,r+3+(1-amount)*10,0,TAU);c.strokeStyle=`rgba(163,97,38,${amount*.75})`;c.lineWidth=2.5;c.stroke();
+  };
+  flash(p.pad,paddleRadius,p.flash);flash(f.head,HEAD_R,p.headFlash);
 }
 export function drawTheatreTable(c,{x0,x1,y},netX,netTop,floor){
   const bottom=floor-45;
