@@ -1,3 +1,6 @@
+import { drawLeatherPuppet, drawTheatreTable } from './shadow-art.mjs';
+import stageBackground from './stage-background.mjs';
+import { GloveTracker, detectMarkers, HOLD_MS } from './glove-tracker.mjs';
 // 皮影乒乓 · Shadow-puppet ping pong driven by in-browser 2D hand tracking (MediaPipe HandLandmarker).
 const W = 1600, H = 900;
 const TABLE = { x0: 430, x1: 1170, y: 650 };
@@ -100,6 +103,9 @@ const sfx = {
 const canvas = $('game'), ctx = canvas.getContext('2d');
 const layer = document.createElement('canvas'), lctx = layer.getContext('2d');
 const bg = document.createElement('canvas');
+const stageImage = new Image();
+stageImage.onload = () => buildBg();
+stageImage.src = stageBackground;
 let view = { s: 1, ox: 0, oy: 0 };
 let lowQ = false, slowFrames = 0;
 
@@ -113,9 +119,9 @@ function resize() {
   layer.width = canvas.width; layer.height = canvas.height;
   const portrait = canvas.height > canvas.width * 1.1;
   const s = Math.min(canvas.width / W, canvas.height / H);
-  // Portrait phones: stage sits in the upper part, the camera preview uses the space below it.
-  view = { s, ox: (canvas.width - W * s) / 2, oy: portrait ? (canvas.height - H * s) * 0.3 : (canvas.height - H * s) / 2, portrait };
-  if (cw < 900 && !resize.done) game.showPanel = false;
+  // Portrait phones: center the illuminated stage, with no live video tile.
+  view = { s, ox: (canvas.width - W * s) / 2, oy: (canvas.height - H * s) / 2, portrait };
+  if (!resize.done) game.showPanel = false;
   resize.done = true;
   buildBg();
 }
@@ -123,56 +129,24 @@ function resize() {
 function buildBg() {
   bg.width = canvas.width; bg.height = canvas.height;
   const b = bg.getContext('2d'), { s, ox, oy } = view;
-  b.setTransform(1, 0, 0, 1, 0, 0);
-  const cx = ox + 800 * s, cy = oy + 360 * s, R = Math.max(bg.width, bg.height) * 0.75;
-  const g = b.createRadialGradient(cx, cy, 0, cx, cy, R);
-  g.addColorStop(0, '#fbecc6'); g.addColorStop(0.4, '#ead09a'); g.addColorStop(0.75, '#c49557'); g.addColorStop(1, '#704622');
-  b.fillStyle = g; b.fillRect(0, 0, bg.width, bg.height);
-  b.setTransform(s, 0, 0, s, ox, oy);
-  const rnd = mulberry32(11);
-  const ridges = [
-    { base: 470, amp: 170, col: [125, 88, 52], a: 0.16, blur: 7 },
-    { base: 560, amp: 130, col: [100, 68, 40], a: 0.2, blur: 4 },
-    { base: 650, amp: 90, col: [82, 54, 32], a: 0.22, blur: 2.5 },
-  ];
-  for (const r of ridges) {
-    const ph = [rnd() * 6, rnd() * 6, rnd() * 6, rnd() * 6];
-    b.filter = `blur(${(r.blur * s).toFixed(1)}px)`;
-    const gr = b.createLinearGradient(0, r.base - r.amp, 0, FLOOR);
-    gr.addColorStop(0, `rgba(${r.col},${r.a})`); gr.addColorStop(0.6, `rgba(${r.col},${r.a * 0.6})`); gr.addColorStop(1, `rgba(${r.col},0)`);
-    b.fillStyle = gr; b.beginPath(); b.moveTo(-900, H + 60);
-    for (let x = -900; x <= 2500; x += 8) {
-      const n = 0.5 * Math.sin(x * 0.0042 + ph[0]) + 0.3 * Math.sin(x * 0.011 + ph[1]) + 0.14 * Math.sin(x * 0.029 + ph[2]) + 0.06 * Math.sin(x * 0.07 + ph[3]);
-      b.lineTo(x, r.base - r.amp * Math.pow(Math.max(0, n + 0.55) / 1.55, 1.6) * 1.4);
-    }
-    b.lineTo(2500, H + 60); b.closePath(); b.fill();
+  const cx=ox+800*s, cy=oy+420*s;
+  b.fillStyle='#815127'; b.fillRect(0,0,bg.width,bg.height);
+  if(stageImage.complete && stageImage.naturalWidth) {
+    // One continuous theatre screen, even when the viewport is not 16:9.
+    const k=Math.max(bg.width/stageImage.naturalWidth,bg.height/stageImage.naturalHeight);
+    b.filter='saturate(.77)';
+    b.drawImage(stageImage,(bg.width-stageImage.naturalWidth*k)/2,(bg.height-stageImage.naturalHeight*k)/2,stageImage.naturalWidth*k,stageImage.naturalHeight*k);
+    b.filter='none';
+  } else {
+    const g=b.createRadialGradient(cx,cy,0,cx,cy,Math.max(bg.width,bg.height)*.67);
+    g.addColorStop(0,'#fff8d6');g.addColorStop(.48,'#e7bc74');g.addColorStop(1,'#805026');
+    b.fillStyle=g;b.fillRect(0,0,bg.width,bg.height);
   }
-  b.filter = 'none';
-  // a few flying birds and a pale moon, ink-wash style
-  b.fillStyle = 'rgba(255,248,225,0.35)'; b.beginPath(); b.arc(1240, 170, 46, 0, Math.PI * 2); b.fill();
-  b.strokeStyle = 'rgba(60,40,20,0.35)'; b.lineWidth = 2;
-  for (const [x, y, k] of [[560, 190, 1], [600, 172, 0.8], [640, 200, 0.7]]) {
-    b.beginPath(); b.moveTo(x - 10 * k, y - 4 * k); b.quadraticCurveTo(x - 4 * k, y - 8 * k, x, y); b.quadraticCurveTo(x + 4 * k, y - 8 * k, x + 10 * k, y - 4 * k); b.stroke();
-  }
-  // floor band
-  const fg = b.createLinearGradient(0, FLOOR - 20, 0, H + 40);
-  fg.addColorStop(0, 'rgba(70,40,18,0)'); fg.addColorStop(0.3, 'rgba(70,40,18,0.35)'); fg.addColorStop(1, 'rgba(50,28,12,0.6)');
-  b.fillStyle = fg; b.fillRect(-900, FLOOR - 20, 3400, 4000);
-  // seal stamp
-  b.save(); b.translate(1528, 818); b.rotate(0.06);
-  b.fillStyle = 'rgba(168,38,27,0.78)'; b.fillRect(-24, -24, 48, 48);
-  b.fillStyle = 'rgba(250,230,195,0.92)'; b.font = `700 19px ${BRUSH}`; b.textAlign = 'center'; b.textBaseline = 'middle';
-  b.fillText('皮', 0, -10); b.fillText('影', 0, 11); b.restore();
-  // paper grain (canvas space)
-  b.setTransform(1, 0, 0, 1, 0, 0);
-  const n = Math.floor((bg.width * bg.height) / 900);
-  for (let i = 0; i < n; i++) {
-    b.fillStyle = `rgba(${rnd() < 0.5 ? '90,60,30' : '255,245,220'},${(rnd() * 0.07).toFixed(3)})`;
-    const r = rnd() * 2 + 0.5; b.fillRect(rnd() * bg.width, rnd() * bg.height, r, r);
-  }
-  const vg = b.createRadialGradient(cx, cy, R * 0.45, cx, cy, R * 1.05);
-  vg.addColorStop(0, 'rgba(40,20,5,0)'); vg.addColorStop(1, 'rgba(30,14,4,0.55)');
-  b.fillStyle = vg; b.fillRect(0, 0, bg.width, bg.height);
+  // Real rear lighting: warm, almost-white core diffusing through the paper.
+  const g=b.createRadialGradient(cx,cy,25*s,cx,cy,650*s);
+  g.addColorStop(0,'rgba(255,255,232,.78)');g.addColorStop(.36,'rgba(255,248,210,.42)');
+  g.addColorStop(.72,'rgba(255,231,176,.07)');g.addColorStop(1,'rgba(255,221,170,0)');
+  b.fillStyle=g;b.fillRect(0,0,bg.width,bg.height);
 }
 
 // ---------- State ----------
@@ -186,7 +160,7 @@ function makePlayer(side) {
     shoulder: { x: 0, y: 0 }, elbow: { x: 0, y: 0 }, hand: { x: 0, y: 0 },
     tauntTime: 0, flash: 0, angry: 0, bubble: null,
     handSeen: 0, lost: true, fist: false, fistCount: 0, lastU: side ? 0.75 : 0.5, lastV: 0.5,
-    fx: new OneEuro(), fy: new OneEuro(), plan: null, planDelay: 0, serveArmed: false,
+    fx: new OneEuro(), fy: new OneEuro(), rig: null, fingerSeen: 0, plan: null, planDelay: 0, serveArmed: false,
   };
 }
 const P = [makePlayer(0), makePlayer(1)];
@@ -195,7 +169,7 @@ const game = {
   mode: 'demo', input: 'none', difficulty: 1, state: 'serve', server: 0, serveTimer: 0, serveSpot: { x: 400, y: 480 },
   lastHitter: -1, bounces: [0, 0], netTouched: false, pointTimer: 0, rally: 0, rallyTime: 0, longest: 0,
   paused: false, time: 0, shake: 0, msg: null, floats: [], particles: [], log: [], showPanel: true, numPlayers: 0, trackStats: { frames: 0, found: 0 },
-  mirror: true, camChoice: localStorage.getItem('sp-cam') || 'default',
+  trackingMode: 'bare', mirror: true, camChoice: localStorage.getItem('sp-cam') || 'default',
 };
 // deviceId -> true (color) / false (grey: depth or IR stream). Depth cameras like RealSense expose several
 // streams under the same label, so we have to look at the pixels to find the usable color one.
@@ -226,10 +200,11 @@ function setupServe() {
 function startMatch() {
   P[0].ai = game.mode === 'demo';
   P[1].ai = game.mode !== '2p';
-  for (const p of P) { p.score = 0; p.fx.reset(); p.fy.reset(); p.tauntTime = 0; p.bubble = null; p.lost = !p.ai && game.input === 'camera'; }
+  for (const p of P) { p.score = 0; p.fx.reset(); p.fy.reset(); p.rig = null; p.handSeen = 0; p.fingerSeen = 0; p.tauntTime = 0; p.bubble = null; p.lost = !p.ai && game.input === 'camera'; }
   game.server = 0; game.longest = 0; game.log = []; game.msg = null; game.floats = [];
   setupServe();
-  if (game.mode !== 'demo') showMsg(game.input === 'camera' ? 'Raise Your Palm' : 'Start!', game.input === 'camera' ? 'Move palm to swing  ·  Make a fist to taunt' : 'Move the mouse or your finger to swing', 2.2);
+  if (game.input === 'camera' && game.trackingMode === 'glove') resetGloves();
+  if (game.mode !== 'demo' && !(game.input === 'camera' && game.trackingMode === 'glove')) showMsg(game.input === 'camera' ? '伸开五指，唤醒皮影' : '开球！', game.input === 'camera' ? '拇指管头 · 食指管左臂 · 中指挥拍 · 无名指与小指管双腿' : '移动鼠标或手指控制球拍', 3.0);
   log('match start');
 }
 
@@ -464,7 +439,7 @@ function update(dt, now) {
   game.time += dt;
   for (const p of P) {
     if (p.ai) aiUpdate(p, dt);
-    else if (game.input === 'camera') p.lost = now - p.handSeen > 450;
+    else if (game.input === 'camera') { p.lost = !p.handSeen || now - p.handSeen > (game.trackingMode === 'glove' ? HOLD_MS : 450) || (game.trackingMode === 'glove' && ['lost','calibrating'].includes(gloves[p.side].status)); if (now - p.fingerSeen > 650) p.rig = null; }
     else p.lost = false;
   }
   for (const p of P) updatePlayer(p, dt);
@@ -474,7 +449,7 @@ function update(dt, now) {
   game.floats = game.floats.filter((f) => f.t < f.dur);
   if (game.msg) { game.msg.t += dt; if (game.msg.t > game.msg.dur) game.msg = null; }
   game.shake *= Math.exp(-10 * dt);
-  game.paused = game.input === 'camera' && game.state === 'rally' && P.some((p) => !p.ai && p.lost);
+  game.paused = game.input === 'camera' && P.some((p) => !p.ai && p.lost) && (game.trackingMode === 'glove' || game.state === 'rally');
   if (game.paused || game.state === 'over') return;
   if (game.state === 'serve') {
     const sp = P[game.server];
@@ -494,6 +469,45 @@ function update(dt, now) {
 
 // ---------- Camera & tracking ----------
 const video = $('cam');
+const gloves = [new GloveTracker(), new GloveTracker()];
+const markerCanvas = document.createElement('canvas');
+const markerCtx = markerCanvas.getContext('2d', { willReadFrequently: true });
+let markerSize = '';
+function resetGloves() {
+  for (const tracker of gloves) tracker.reset();
+  for (const p of P) {
+    if (p.ai) continue;
+    p.handSeen = 0; p.fingerSeen = 0; p.lost = true; p.rig = null;
+    p.fx.reset(); p.fy.reset(); p.target = { ...p.pad }; p.serveArmed = false;
+  }
+}
+function trackGloves(now) {
+  if (!markerCtx || !video.videoWidth || !video.videoHeight) return;
+  const w = Math.min(640, video.videoWidth), h = Math.round(w * video.videoHeight / video.videoWidth);
+  const size = w + 'x' + h;
+  if (size !== markerSize) {
+    markerSize = size; markerCanvas.width = w; markerCanvas.height = h; resetGloves();
+  }
+  markerCtx.drawImage(video, 0, 0, w, h);
+  const points = detectMarkers(markerCtx.getImageData(0, 0, w, h).data, w, h);
+  for (const p of P) {
+    if (p.ai) continue;
+    const mine = game.mode === '2p' ? points.filter(q => (mirrorX(q.x / w) < .5) === (p.side === 0)) : points;
+    const tracker = gloves[p.side], wasLost = p.lost;
+    const lm = tracker.update(mine, now, w, h);
+    if (!lm) {
+      if (tracker.status === 'lost') { p.handSeen = 0; p.target = { ...p.pad }; }
+      continue;
+    }
+    if (wasLost) {
+      p.fx.reset(); p.fy.reset(); p.serveArmed = false;
+    }
+    applyHand(p, { ...handInfo(lm), key: 'glove'+p.side, src: 'white markers' },
+      game.mode === '2p' ? RANGE_2P[p.side] : RANGE_1P, now, []);
+    // Resume without a synthetic high-speed paddle sweep after a long dropout.
+    if (wasLost) { p.pad = { ...p.target }; p.prevPad = { ...p.pad }; p.vel = {x:0,y:0}; }
+  }
+}
 let handLm = null, poseLm = null, stream = null, lastVT = -1, inferMs = 0, trackCount = 0, trackHz = 0, frameNo = 0, needTap = false;
 let lastHands = [], lastPoses = [], lastCands = [], handsFresh = false;
 const UA = navigator.userAgent;
@@ -583,6 +597,7 @@ async function startCamera(numPlayers, status) {
     status('正在打开摄像头…如有弹窗请点「允许」');
     await openStream(game.camChoice);
   }
+  if (game.trackingMode === 'glove') return; // no model download required
   if (!handLm || !poseLm) {
     const tick = setInterval(() => status(`正在加载识别模型… ${progressPct()}%`), 250);
     try {
@@ -650,6 +665,7 @@ async function openStream(choice) {
   lastVT = -1; lastHands = []; lastPoses = []; lastCands = [];
   await playVideo();
   const id = s.getVideoTracks()[0]?.getSettings?.().deviceId;
+  if (game.trackingMode === 'glove') { resetGloves(); await populateCams(); return; }
   const color = await isColorFeed();
   if (id && color !== null) { camColor[id] = color; localStorage.setItem('sp-camcolor', JSON.stringify(camColor)); }
   if (color === false && !choice.startsWith('id:') && !openStream.searching) {
@@ -752,11 +768,18 @@ let toastTimer = 0;
 function toast(msg) { const t = $('toast'); t.textContent = msg; t.classList.add('on'); clearTimeout(toastTimer); toastTimer = setTimeout(() => t.classList.remove('on'), 3200); }
 
 function trackCamera() {
-  if (!poseLm || !handLm || game.input !== 'camera' || video.readyState < 2) return;
+  if (game.input !== 'camera' || video.readyState < 2 || !stream?.active) return;
+  if (game.trackingMode !== 'glove' && (!poseLm || !handLm)) return;
   if (video.currentTime === lastVT) return;
   lastVT = video.currentTime;
   const t0 = performance.now();
   frameNo++;
+  if (game.trackingMode === 'glove') {
+    try { trackGloves(t0); } catch (e) { console.warn('marker tracking failed', e); }
+    inferMs = lerp(inferMs, performance.now() - t0, .2);
+    trackCount++;
+    return;
+  }
   try {
     lastPoses = poseLm.detectForVideo(video, t0).landmarks || [];
     // On slow devices the hand model runs every other frame; pose alone keeps the paddle moving in between.
@@ -841,19 +864,61 @@ function pickFor(p, cands, now) {
 function applyHand(p, info, ur, now, others) {
   if (!info) return;
   const z = ZONES[p.side], vr = [0.12, 0.85];
-  const nx = clamp((info.u - ur[0]) / (ur[1] - ur[0]), 0, 1), ny = clamp((info.v - vr[0]) / (vr[1] - vr[0]), 0, 1);
+  if (info.lm) { p.rig = makeFingerRig(info.lm); p.fingerSeen = now; }
+  // Middle fingertip steers the playing arm and racket; palm works as fallback.
+  const aimU = info.lm ? mirrorX(info.lm[12].x) : info.u;
+  const aimV = info.lm ? info.lm[12].y : info.v;
+  const nx = clamp((aimU - ur[0]) / (ur[1] - ur[0]), 0, 1), ny = clamp((aimV - vr[0]) / (vr[1] - vr[0]), 0, 1);
   p.target.x = p.fx.filter(lerp(z.x0, z.x1, nx), now);
   p.target.y = p.fy.filter(lerp(z.y0, z.y1, ny), now);
   p.lastU = info.u; p.lastV = info.v; p.handSeen = now; p.lost = false; p.trackKey = info.key; p.src = info.src;
-  p.angleTarget = clamp(info.roll, -Math.PI / 2 - 0.9, -Math.PI / 2 + 0.9) + 0.3 * p.facing;
+  p.angleTarget = clamp(info.roll, -Math.PI / 2 - 0.9, -Math.PI / 2 + 0.9) + 0.3 * p.facing + (p.rig?.frontArm.swing || 0);
   // Taunt: a fist (needs visible fingers) or, glove-friendly, the other hand raised above the head.
   const raise = others.some((c) => c.raised && c.key[0] === 'p' && c.key.slice(0, 2) === (info.key || '').slice(0, 2));
   p.fistCount = info.fist ? Math.min(p.fistCount + 1, 5) : Math.max(p.fistCount - 1, 0);
   p.raiseCount = raise ? Math.min((p.raiseCount || 0) + 1, 5) : Math.max((p.raiseCount || 0) - 1, 0);
-  const on = p.fistCount >= 3 || p.raiseCount >= 3, off = p.fistCount === 0 && p.raiseCount === 0;
+  // Finger folding is a limb input now, not a taunt.
+  const on = p.raiseCount >= 3, off = p.raiseCount === 0;
   if (!p.fist && on) { p.fist = true; p.gesture = p.fistCount >= 3 ? 'fist' : 'hand up'; taunt(p); }
   else if (p.fist && off) p.fist = false;
   if (p.fist) p.tauntTime = Math.max(p.tauntTime, 0.35);
+}
+
+// Independent five-finger puppet controls. Tip displacement is measured relative
+// to its own knuckle, so bending one finger does not drag the other limbs.
+function makeFingerRig(lm) {
+  const at = (i) => ({ x: mirrorX(lm[i].x), y: lm[i].y });
+  const wrist = at(0);
+  const width = Math.max(0.045, Math.hypot(at(5).x - at(17).x, at(5).y - at(17).y));
+  const relative = (tip, base) => {
+    const a = at(tip), b = at(base);
+    return { x: clamp((a.x - b.x) / width, -2.2, 2.2),
+             y: clamp((a.y - b.y) / width, -2.8, 2.8) };
+  };
+  const curl = (tip, pip, base) => {
+    if (lm.markerCurl) return lm.markerCurl[tip] ?? 0;
+    const a = at(tip), b = at(pip), m = at(base);
+    const extension = Math.hypot(a.x - m.x, a.y - m.y);
+    const proximal = Math.max(0.012, Math.hypot(b.x - m.x, b.y - m.y));
+    return clamp((1.95 - extension / proximal) / 0.9, 0, 1);
+  };
+  const thumb = relative(4, 2), index = relative(8, 5), middle = relative(12, 9);
+  const ring = relative(16, 13), pinky = relative(20, 17);
+  const ringCurl = curl(16, 14, 13), pinkyCurl = curl(20, 18, 17);
+  return {
+    points: lm.map((q) => ({ x: mirrorX(q.x), y: q.y })), wrist,
+    head: { x: clamp(thumb.x * 12, -22, 22), y: clamp(thumb.y * 10, -18, 20),
+            tilt: clamp(thumb.x * 0.42 + thumb.y * 0.07, -0.6, 0.6) },
+    backArm: { x: clamp(-48 + index.x * 35, -140, 55),
+               y: clamp(-105 + index.y * 32, -225, 5) },
+    frontArm: { swing: clamp(middle.x * 0.25, -0.5, 0.5) },
+    legs: [
+      { kick: clamp(ring.x * 48 + ringCurl * 55, -100, 125),
+        lift: clamp(ringCurl * 135 + Math.max(0, -ring.y - 0.6) * 18, 0, 170) },
+      { kick: clamp(pinky.x * 48 + pinkyCurl * 55, -100, 125),
+        lift: clamp(pinkyCurl * 135 + Math.max(0, -pinky.y - 0.6) * 18, 0, 170) },
+    ],
+  };
 }
 
 const RANGE_1P = [0.15, 0.85], RANGE_2P = [[0.04, 0.48], [0.52, 0.96]];
@@ -879,7 +944,7 @@ function strokePath(c, pts) { c.beginPath(); c.moveTo(pts[0][0], pts[0][1]); for
 
 function drawRods(c, p) {
   c.save(); c.strokeStyle = 'rgba(40,24,12,0.42)'; c.lineWidth = 1.6;
-  const head = localToWorld(p, 6, -270), back = localToWorld(p, -30, -66);
+  const head = localToWorld(p, 6 + (p.rig?.head.x || 0), -270 + (p.rig?.head.y || 0)), back = localToWorld(p, -30, -66);
   for (const [a, off] of [[p.hand, -40], [head, 12], [back, -70]]) { c.beginPath(); c.moveTo(a.x, a.y); c.lineTo(a.x + off * p.facing, -20); c.stroke(); }
   c.restore();
 }
@@ -887,8 +952,11 @@ function drawRods(c, p) {
 function drawLegs(c, p, pal, t) {
   const footY = (FLOOR - 6 - p.hip.y) / PS;
   const bend = Math.max(0, 230 - footY) * 0.55;
-  for (const L of [{ hx: -6, sw: Math.sin(p.walk + Math.PI) * 12, col: INK2 }, { hx: 12, sw: Math.sin(p.walk) * 12, col: INK }]) {
-    const kx = L.hx + 14 + L.sw * 0.4 + bend, ky = footY * 0.47, ax = L.hx + 6 + L.sw, ay = footY - 14;
+  for (const [i, L] of [{ hx: -6, sw: Math.sin(p.walk + Math.PI) * 12, col: INK2 }, { hx: 12, sw: Math.sin(p.walk) * 12, col: INK }].entries()) {
+    const leg = p.rig?.legs[i];
+    const kx = L.hx + 14 + L.sw * 0.4 + bend + (leg?.kick || 0) * 0.43;
+    const ky = footY * 0.47 - (leg?.lift || 0) * 0.30;
+    const ax = L.hx + 6 + L.sw + (leg?.kick || 0), ay = footY - 14 - (leg?.lift || 0);
     c.lineCap = 'round'; c.lineJoin = 'round';
     c.strokeStyle = L.col; c.lineWidth = 24; strokePath(c, [[L.hx, 0], [kx, ky], [ax, ay]]);
     c.strokeStyle = pal.d2; c.lineWidth = 9; strokePath(c, [[L.hx, 10], [kx, ky], [ax, ay - 14]]);
@@ -917,7 +985,9 @@ function drawSkirt(c, p, pal, t) {
 
 function drawBackArm(c, p, pal, t) {
   const wav = Math.sin(t * 1.3 + p.side * 2) * 6 + (p.tauntTime > 0 ? Math.sin(t * 18) * 10 : 0);
-  const sh = [-14, -152], el = [-44, -106 + wav * 0.3], hd = [-26 + wav, -64];
+  const sh = [-14, -152];
+  const hd = p.rig ? [p.rig.backArm.x, p.rig.backArm.y] : [-26 + wav, -64];
+  const el = p.rig ? [(sh[0] + hd[0]) * 0.54 - 16, (sh[1] + hd[1]) * 0.5 - 5] : [-44, -106 + wav * 0.3];
   c.lineCap = 'round'; c.strokeStyle = INK2; c.lineWidth = 17; strokePath(c, [sh, el, hd]);
   c.fillStyle = INK2; poly(c, [[el[0] + 6, el[1] - 4], [el[0] - 26, el[1] + 44], [el[0] - 4, el[1] + 52], [el[0] + 14, el[1] + 20]]); c.fill();
   c.strokeStyle = pal.d3; c.lineWidth = 6; strokePath(c, [sh, el]);
@@ -946,8 +1016,8 @@ function drawTorso(c, p, pal) {
 
 function drawHead(c, p, pal, t) {
   const taunt = clamp(p.tauntTime / 0.3, 0, 1);
-  c.save(); c.translate(8, -174);
-  c.rotate(taunt > 0 ? Math.sin(t * 16) * 0.12 : Math.sin(t * 1.1 + p.side) * 0.03);
+  c.save(); c.translate(8 + (p.rig?.head.x || 0), -174 + (p.rig?.head.y || 0));
+  c.rotate((p.rig?.head.tilt || 0) + (taunt > 0 ? Math.sin(t * 16) * 0.12 : Math.sin(t * 1.1 + p.side) * 0.03));
   // halo fan behind the head
   const fanC = [-14, -70];
   for (let i = 0; i < 13; i++) {
@@ -1106,7 +1176,7 @@ function drawHUD(c, now) {
     if (p.ai || demo) continue;
     const mine = canHit(p) && (game.state === 'serve' || ball.vx * p.facing < 0);
     c.save(); c.setLineDash([6, 7]); c.lineDashOffset = -now * 0.03;
-    c.strokeStyle = mine ? 'rgba(20,150,140,0.95)' : 'rgba(40,24,12,0.35)'; c.lineWidth = mine ? 3 : 2;
+    c.strokeStyle = mine ? 'rgba(100,74,38,0.65)' : 'rgba(40,24,12,0.2)'; c.lineWidth = mine ? 2 : 1.5;
     c.beginPath(); c.arc(p.pad.x, p.pad.y, PADDLE_R + 12, 0, Math.PI * 2); c.stroke(); c.restore();
   }
   // speech bubbles
@@ -1138,13 +1208,24 @@ function drawHUD(c, now) {
     const who = game.mode === '2p' ? `${nameOf(game.server)} serves` : 'Your serve';
     c.fillText(lost ? 'Raise your palm in front of the camera' : `${who}: tap the ball with your paddle`, 800, 200);
   }
+  if (!demo && game.input === 'camera' && game.trackingMode === 'glove') {
+    c.save(); c.textAlign = 'center'; c.textBaseline = 'middle'; c.font = '600 25px system-ui';
+    for (const p of P) {
+      if (p.ai) continue;
+      const g = gloves[p.side], x = game.mode === '2p' ? (p.side ? 1200 : 400) : 800;
+      const status = g.status === 'calibrating' ? '五指校准 ' + Math.round(g.progress * 100) + '%' :
+        p.lost ? '标记丢失 · 请回到上次位置' : g.status === 'occluded' ? '短时遮挡补偿' : '白点追踪已锁定';
+      c.fillStyle = p.lost ? '#a8261b' : '#365c42'; c.fillText(status, x, 150);
+    }
+    c.restore();
+  }
   if (game.paused) {
     c.fillStyle = 'rgba(30,14,4,0.35)'; c.fillRect(0, 0, W, H);
-    c.textAlign = 'center'; c.fillStyle = 'rgba(255,240,210,0.98)'; c.font = `700 64px ${FX}`; c.fillText('Hand Out of View', 800, 380);
-    c.font = `italic 600 30px ${FX}`; c.fillText('Bring your palm back to the camera to continue', 800, 450);
+    c.textAlign = 'center'; c.fillStyle = 'rgba(255,240,210,0.98)'; c.font = `700 64px ${FX}`; c.fillText(game.trackingMode === 'glove' ? (P.some(p => !p.ai && gloves[p.side].status === 'calibrating') ? '五指校准' : '追踪暂停') : 'Hand Out of View', 800, 380);
+    c.font = `italic 600 30px ${FX}`; c.fillText(game.trackingMode === 'glove' ? '手背朝镜头 · 五指朝上张开 · 保持静止约 1 秒' : 'Bring your palm back to the camera to continue', 800, 450);
+    if (game.trackingMode === 'glove') c.fillText('无法恢复时，点击「重新校准」；比分保留', 800, 500);
   }
-  if (game.input === 'camera' && !demo) drawCamPreview(c, now);
-  if (game.showPanel && !demo && !view.portrait) drawPanel(c, now);
+  // Camera inference stays offscreen: no live video tile or diagnostics.
 }
 
 function previewRect() {
@@ -1229,6 +1310,35 @@ function drawPanel(c) {
   c.restore();
 }
 
+// A little of the five fingers shines through the parchment, as soft shadows.
+function drawFingerShadows(c) {
+  if (game.input !== 'camera') return;
+  const chains = [[0,1,2,3,4],[0,5,6,7,8],[0,9,10,11,12],[0,13,14,15,16],[0,17,18,19,20]];
+  c.save();
+  c.lineCap = 'round'; c.lineJoin = 'round';
+  for (const p of P) {
+    if (p.ai || !p.rig || p.lost) continue;
+    const ox = p.side ? 1260 : 340, oy = 445, w = p.rig.wrist, zoom = 960;
+    const pos = (i) => ({ x: ox + (p.rig.points[i].x - w.x) * zoom,
+                         y: oy + (p.rig.points[i].y - w.y) * zoom });
+    const palm = [0,1,5,9,13,17].map(pos);
+    c.save(); c.globalAlpha = 0.13; c.filter = 'blur(16px)';
+    c.fillStyle = '#4c2a13'; c.beginPath();
+    palm.forEach((v,i) => i ? c.lineTo(v.x,v.y) : c.moveTo(v.x,v.y));
+    c.closePath(); c.fill();
+    c.strokeStyle = '#3d3021';
+    for (const [finger,chain] of chains.entries()) {
+      for (let k=1;k<chain.length;k++){
+        const a=pos(chain[k-1]), b=pos(chain[k]);
+        c.lineWidth=(finger===0?42:37)*(1-(k-1)*.13);
+        c.beginPath();c.moveTo(a.x,a.y);c.lineTo(b.x,b.y);c.stroke();
+      }
+    }
+    c.restore();
+  }
+  c.restore();
+}
+
 // ---------- Render ----------
 let fpsShown = 60;
 function render(now) {
@@ -1240,17 +1350,18 @@ function render(now) {
   const lg = ctx.createRadialGradient(800, 360, 0, 800, 360, 720);
   lg.addColorStop(0, `rgba(255,236,190,${0.12 + 0.07 * fl})`); lg.addColorStop(1, 'rgba(255,236,190,0)');
   ctx.fillStyle = lg; ctx.fillRect(-400, -200, 2400, 1300);
+  drawFingerShadows(ctx);
 
   const shx = (Math.random() - 0.5) * game.shake, shy = (Math.random() - 0.5) * game.shake;
   lctx.setTransform(1, 0, 0, 1, 0, 0); lctx.clearRect(0, 0, layer.width, layer.height);
   lctx.setTransform(s, 0, 0, s, ox + shx * s, oy + shy * s);
-  drawTable(lctx);
-  for (const p of P) drawPuppet(lctx, p, t);
+  drawTheatreTable(lctx, TABLE, NET_X, NET_TOP, FLOOR);
+  for (const p of P) drawLeatherPuppet(lctx, p, t, {scale: PS, floor: FLOOR, paddleRadius: PADDLE_R});
   drawBall(lctx);
   for (const q of game.particles) { lctx.fillStyle = `rgba(36,20,10,${0.8 * q.life})`; lctx.beginPath(); lctx.arc(q.x, q.y, q.r, 0, Math.PI * 2); lctx.fill(); }
 
   ctx.setTransform(1, 0, 0, 1, 0, 0);
-  if (!lowQ) { ctx.shadowColor = 'rgba(45,22,6,0.55)'; ctx.shadowBlur = 12 * s; }
+  if (!lowQ) { ctx.shadowColor = 'rgba(43,27,14,0.40)'; ctx.shadowBlur = 4 * s; }
   ctx.drawImage(layer, 0, 0);
   ctx.shadowBlur = 0; ctx.shadowColor = 'transparent';
   ctx.setTransform(s, 0, 0, s, ox, oy);
@@ -1298,11 +1409,12 @@ function status(msg, err = false) { statusEl.textContent = msg; statusEl.classLi
 document.querySelectorAll('.diff button').forEach((b) => b.addEventListener('click', () => {
   document.querySelectorAll('.diff button').forEach((x) => x.classList.remove('on')); b.classList.add('on'); game.difficulty = +b.dataset.d;
 }));
-function setBusy(v) { for (const id of ['b1p', 'b2p', 'bmouse']) $(id).disabled = v; }
+function setBusy(v) { for (const id of ['b1p', 'b2p', 'bmouse', 'trackingMode']) $(id).disabled = v; }
 
 async function begin(mode) {
   sfx.init();
   if (mode === 'mouse') { game.mode = 'mouse'; game.input = 'mouse'; enterGame(); return; }
+  game.trackingMode = $('trackingMode').value;
   setBusy(true);
   try {
     await startCamera(mode === '2p' ? 2 : 1, status);
@@ -1319,6 +1431,7 @@ async function begin(mode) {
 function enterGame() {
   $('menu').classList.add('hidden'); $('over').classList.add('hidden'); $('toolbar').classList.remove('hidden');
   $('camBtn').classList.toggle('hidden', game.input !== 'camera');
+  $('recalibrateBtn').classList.toggle('hidden', game.input !== 'camera' || game.trackingMode !== 'glove');
   startMatch();
 }
 function toMenu() {
@@ -1343,6 +1456,8 @@ $('again').addEventListener('click', () => { sfx.init(); enterGame(); });
 $('toMenu').addEventListener('click', toMenu);
 $('menuBtn').addEventListener('click', toMenu);
 $('camBtn').addEventListener('click', switchCamera);
+$('recalibrateBtn').addEventListener('click', resetGloves);
+$('trackingMode').addEventListener('change', e => $('gloveHelp').classList.toggle('hidden', e.target.value !== 'glove'));
 $('fsBtn').addEventListener('click', toggleFullscreen);
 $('camSel').addEventListener('change', (e) => { game.camChoice = e.target.value; });
 $('mirror').addEventListener('change', (e) => { game.mirror = e.target.checked; for (const p of P) { p.fx.reset(); p.fy.reset(); } });
