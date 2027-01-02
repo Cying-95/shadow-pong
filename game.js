@@ -1,3 +1,4 @@
+import { GloveTracker, detectMarkers, HOLD_MS } from './glove-tracker.mjs';
 // 皮影乒乓 · Shadow-puppet ping pong driven by in-browser 2D hand tracking (MediaPipe HandLandmarker).
 const W = 1600, H = 900;
 const TABLE = { x0: 430, x1: 1170, y: 650 };
@@ -200,7 +201,7 @@ const game = {
   mode: 'demo', input: 'none', difficulty: 1, state: 'serve', server: 0, serveTimer: 0, serveSpot: { x: 400, y: 480 },
   lastHitter: -1, bounces: [0, 0], netTouched: false, pointTimer: 0, rally: 0, rallyTime: 0, longest: 0,
   paused: false, time: 0, shake: 0, msg: null, floats: [], particles: [], log: [], showPanel: true, numPlayers: 0, trackStats: { frames: 0, found: 0 },
-  mirror: true, camChoice: localStorage.getItem('sp-cam') || 'default',
+  trackingMode: 'bare', mirror: true, camChoice: localStorage.getItem('sp-cam') || 'default',
 };
 // deviceId -> true (color) / false (grey: depth or IR stream). Depth cameras like RealSense expose several
 // streams under the same label, so we have to look at the pixels to find the usable color one.
@@ -231,10 +232,11 @@ function setupServe() {
 function startMatch() {
   P[0].ai = game.mode === 'demo';
   P[1].ai = game.mode !== '2p';
-  for (const p of P) { p.score = 0; p.fx.reset(); p.fy.reset(); p.rig = null; p.tauntTime = 0; p.bubble = null; p.lost = !p.ai && game.input === 'camera'; }
+  for (const p of P) { p.score = 0; p.fx.reset(); p.fy.reset(); p.rig = null; p.handSeen = 0; p.fingerSeen = 0; p.tauntTime = 0; p.bubble = null; p.lost = !p.ai && game.input === 'camera'; }
   game.server = 0; game.longest = 0; game.log = []; game.msg = null; game.floats = [];
   setupServe();
-  if (game.mode !== 'demo') showMsg(game.input === 'camera' ? '伸开五指，唤醒皮影' : '开球！', game.input === 'camera' ? '拇指管头 · 食指管左臂 · 中指挥拍 · 无名指与小指管双腿' : '移动鼠标或手指控制球拍', 3.0);
+  if (game.input === 'camera' && game.trackingMode === 'glove') resetGloves();
+  if (game.mode !== 'demo' && !(game.input === 'camera' && game.trackingMode === 'glove')) showMsg(game.input === 'camera' ? '伸开五指，唤醒皮影' : '开球！', game.input === 'camera' ? '拇指管头 · 食指管左臂 · 中指挥拍 · 无名指与小指管双腿' : '移动鼠标或手指控制球拍', 3.0);
   log('match start');
 }
 
@@ -469,7 +471,7 @@ function update(dt, now) {
   game.time += dt;
   for (const p of P) {
     if (p.ai) aiUpdate(p, dt);
-    else if (game.input === 'camera') { p.lost = now - p.handSeen > 450; if (now - p.fingerSeen > 650) p.rig = null; }
+    else if (game.input === 'camera') { p.lost = !p.handSeen || now - p.handSeen > (game.trackingMode === 'glove' ? HOLD_MS : 450) || (game.trackingMode === 'glove' && ['lost','calibrating'].includes(gloves[p.side].status)); if (now - p.fingerSeen > 650) p.rig = null; }
     else p.lost = false;
   }
   for (const p of P) updatePlayer(p, dt);
@@ -479,7 +481,7 @@ function update(dt, now) {
   game.floats = game.floats.filter((f) => f.t < f.dur);
   if (game.msg) { game.msg.t += dt; if (game.msg.t > game.msg.dur) game.msg = null; }
   game.shake *= Math.exp(-10 * dt);
-  game.paused = game.input === 'camera' && game.state === 'rally' && P.some((p) => !p.ai && p.lost);
+  game.paused = game.input === 'camera' && P.some((p) => !p.ai && p.lost) && (game.trackingMode === 'glove' || game.state === 'rally');
   if (game.paused || game.state === 'over') return;
   if (game.state === 'serve') {
     const sp = P[game.server];
@@ -499,6 +501,45 @@ function update(dt, now) {
 
 // ---------- Camera & tracking ----------
 const video = $('cam');
+const gloves = [new GloveTracker(), new GloveTracker()];
+const markerCanvas = document.createElement('canvas');
+const markerCtx = markerCanvas.getContext('2d', { willReadFrequently: true });
+let markerSize = '';
+function resetGloves() {
+  for (const tracker of gloves) tracker.reset();
+  for (const p of P) {
+    if (p.ai) continue;
+    p.handSeen = 0; p.fingerSeen = 0; p.lost = true; p.rig = null;
+    p.fx.reset(); p.fy.reset(); p.target = { ...p.pad }; p.serveArmed = false;
+  }
+}
+function trackGloves(now) {
+  if (!markerCtx || !video.videoWidth || !video.videoHeight) return;
+  const w = Math.min(640, video.videoWidth), h = Math.round(w * video.videoHeight / video.videoWidth);
+  const size = w + 'x' + h;
+  if (size !== markerSize) {
+    markerSize = size; markerCanvas.width = w; markerCanvas.height = h; resetGloves();
+  }
+  markerCtx.drawImage(video, 0, 0, w, h);
+  const points = detectMarkers(markerCtx.getImageData(0, 0, w, h).data, w, h);
+  for (const p of P) {
+    if (p.ai) continue;
+    const mine = game.mode === '2p' ? points.filter(q => (mirrorX(q.x / w) < .5) === (p.side === 0)) : points;
+    const tracker = gloves[p.side], wasLost = p.lost;
+    const lm = tracker.update(mine, now, w, h);
+    if (!lm) {
+      if (tracker.status === 'lost') { p.handSeen = 0; p.target = { ...p.pad }; }
+      continue;
+    }
+    if (wasLost) {
+      p.fx.reset(); p.fy.reset(); p.serveArmed = false;
+    }
+    applyHand(p, { ...handInfo(lm), key: 'glove'+p.side, src: 'white markers' },
+      game.mode === '2p' ? RANGE_2P[p.side] : RANGE_1P, now, []);
+    // Resume without a synthetic high-speed paddle sweep after a long dropout.
+    if (wasLost) { p.pad = { ...p.target }; p.prevPad = { ...p.pad }; p.vel = {x:0,y:0}; }
+  }
+}
 let handLm = null, poseLm = null, stream = null, lastVT = -1, inferMs = 0, trackCount = 0, trackHz = 0, frameNo = 0, needTap = false;
 let lastHands = [], lastPoses = [], lastCands = [], handsFresh = false;
 const UA = navigator.userAgent;
@@ -588,6 +629,7 @@ async function startCamera(numPlayers, status) {
     status('正在打开摄像头…如有弹窗请点「允许」');
     await openStream(game.camChoice);
   }
+  if (game.trackingMode === 'glove') return; // no model download required
   if (!handLm || !poseLm) {
     const tick = setInterval(() => status(`正在加载识别模型… ${progressPct()}%`), 250);
     try {
@@ -655,6 +697,7 @@ async function openStream(choice) {
   lastVT = -1; lastHands = []; lastPoses = []; lastCands = [];
   await playVideo();
   const id = s.getVideoTracks()[0]?.getSettings?.().deviceId;
+  if (game.trackingMode === 'glove') { resetGloves(); await populateCams(); return; }
   const color = await isColorFeed();
   if (id && color !== null) { camColor[id] = color; localStorage.setItem('sp-camcolor', JSON.stringify(camColor)); }
   if (color === false && !choice.startsWith('id:') && !openStream.searching) {
@@ -757,11 +800,18 @@ let toastTimer = 0;
 function toast(msg) { const t = $('toast'); t.textContent = msg; t.classList.add('on'); clearTimeout(toastTimer); toastTimer = setTimeout(() => t.classList.remove('on'), 3200); }
 
 function trackCamera() {
-  if (!poseLm || !handLm || game.input !== 'camera' || video.readyState < 2) return;
+  if (game.input !== 'camera' || video.readyState < 2 || !stream?.active) return;
+  if (game.trackingMode !== 'glove' && (!poseLm || !handLm)) return;
   if (video.currentTime === lastVT) return;
   lastVT = video.currentTime;
   const t0 = performance.now();
   frameNo++;
+  if (game.trackingMode === 'glove') {
+    try { trackGloves(t0); } catch (e) { console.warn('marker tracking failed', e); }
+    inferMs = lerp(inferMs, performance.now() - t0, .2);
+    trackCount++;
+    return;
+  }
   try {
     lastPoses = poseLm.detectForVideo(video, t0).landmarks || [];
     // On slow devices the hand model runs every other frame; pose alone keeps the paddle moving in between.
@@ -878,6 +928,7 @@ function makeFingerRig(lm) {
              y: clamp((a.y - b.y) / width, -2.8, 2.8) };
   };
   const curl = (tip, pip, base) => {
+    if (lm.markerCurl) return lm.markerCurl[tip] ?? 0;
     const a = at(tip), b = at(pip), m = at(base);
     const extension = Math.hypot(a.x - m.x, a.y - m.y);
     const proximal = Math.max(0.012, Math.hypot(b.x - m.x, b.y - m.y));
@@ -1189,10 +1240,22 @@ function drawHUD(c, now) {
     const who = game.mode === '2p' ? `${nameOf(game.server)} serves` : 'Your serve';
     c.fillText(lost ? 'Raise your palm in front of the camera' : `${who}: tap the ball with your paddle`, 800, 200);
   }
+  if (!demo && game.input === 'camera' && game.trackingMode === 'glove') {
+    c.save(); c.textAlign = 'center'; c.textBaseline = 'middle'; c.font = '600 25px system-ui';
+    for (const p of P) {
+      if (p.ai) continue;
+      const g = gloves[p.side], x = game.mode === '2p' ? (p.side ? 1200 : 400) : 800;
+      const status = g.status === 'calibrating' ? '五指校准 ' + Math.round(g.progress * 100) + '%' :
+        p.lost ? '标记丢失 · 请回到上次位置' : g.status === 'occluded' ? '短时遮挡补偿' : '白点追踪已锁定';
+      c.fillStyle = p.lost ? '#a8261b' : '#365c42'; c.fillText(status, x, 150);
+    }
+    c.restore();
+  }
   if (game.paused) {
     c.fillStyle = 'rgba(30,14,4,0.35)'; c.fillRect(0, 0, W, H);
-    c.textAlign = 'center'; c.fillStyle = 'rgba(255,240,210,0.98)'; c.font = `700 64px ${FX}`; c.fillText('Hand Out of View', 800, 380);
-    c.font = `italic 600 30px ${FX}`; c.fillText('Bring your palm back to the camera to continue', 800, 450);
+    c.textAlign = 'center'; c.fillStyle = 'rgba(255,240,210,0.98)'; c.font = `700 64px ${FX}`; c.fillText(game.trackingMode === 'glove' ? (P.some(p => !p.ai && gloves[p.side].status === 'calibrating') ? '五指校准' : '追踪暂停') : 'Hand Out of View', 800, 380);
+    c.font = `italic 600 30px ${FX}`; c.fillText(game.trackingMode === 'glove' ? '手背朝镜头 · 五指朝上张开 · 保持静止约 1 秒' : 'Bring your palm back to the camera to continue', 800, 450);
+    if (game.trackingMode === 'glove') c.fillText('无法恢复时，点击「重新校准」；比分保留', 800, 500);
   }
   // Camera inference stays offscreen: no live video tile or diagnostics.
 }
@@ -1375,11 +1438,12 @@ function status(msg, err = false) { statusEl.textContent = msg; statusEl.classLi
 document.querySelectorAll('.diff button').forEach((b) => b.addEventListener('click', () => {
   document.querySelectorAll('.diff button').forEach((x) => x.classList.remove('on')); b.classList.add('on'); game.difficulty = +b.dataset.d;
 }));
-function setBusy(v) { for (const id of ['b1p', 'b2p', 'bmouse']) $(id).disabled = v; }
+function setBusy(v) { for (const id of ['b1p', 'b2p', 'bmouse', 'trackingMode']) $(id).disabled = v; }
 
 async function begin(mode) {
   sfx.init();
   if (mode === 'mouse') { game.mode = 'mouse'; game.input = 'mouse'; enterGame(); return; }
+  game.trackingMode = $('trackingMode').value;
   setBusy(true);
   try {
     await startCamera(mode === '2p' ? 2 : 1, status);
@@ -1396,6 +1460,7 @@ async function begin(mode) {
 function enterGame() {
   $('menu').classList.add('hidden'); $('over').classList.add('hidden'); $('toolbar').classList.remove('hidden');
   $('camBtn').classList.toggle('hidden', game.input !== 'camera');
+  $('recalibrateBtn').classList.toggle('hidden', game.input !== 'camera' || game.trackingMode !== 'glove');
   startMatch();
 }
 function toMenu() {
@@ -1420,6 +1485,8 @@ $('again').addEventListener('click', () => { sfx.init(); enterGame(); });
 $('toMenu').addEventListener('click', toMenu);
 $('menuBtn').addEventListener('click', toMenu);
 $('camBtn').addEventListener('click', switchCamera);
+$('recalibrateBtn').addEventListener('click', resetGloves);
+$('trackingMode').addEventListener('change', e => $('gloveHelp').classList.toggle('hidden', e.target.value !== 'glove'));
 $('fsBtn').addEventListener('click', toggleFullscreen);
 $('camSel').addEventListener('change', (e) => { game.camChoice = e.target.value; });
 $('mirror').addEventListener('change', (e) => { game.mirror = e.target.checked; for (const p of P) { p.fx.reset(); p.fy.reset(); } });
