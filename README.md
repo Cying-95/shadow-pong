@@ -5,7 +5,7 @@
 - 裸手 · AI 识别：MediaPipe Hand/Pose Landmarker，首次联网下载模型。
 - 黑手套 · 白点增强：独立的本地二维标记识别，无须下载 AI 模型。
 - 单人对电脑（三档难度）、双人对打、鼠标/触屏模式，先得 7 分获胜。
-- 拇指控制头、食指控制后臂、中指控制前臂和球拍、无名指和小指分别控制双腿。
+- 拇指独立移动头部并可顶球，食指控制另一手臂，中指控制持拍手臂，无名指和小指分别控制双脚。全身为二维平面牵线结构，脚可悬空。手掌移动躯干，单指动作不会拖动其他点。鼠标模式按住 Shift 移动鼠标可测试头球。
 
 ## 黑手套贴点与校准
 
@@ -29,6 +29,6 @@
 
 本地：`python3 -m http.server 8000` → http://localhost:8000 （摄像头需要 localhost 或 HTTPS）。
 
-算法测试：`node --test tests/glove-tracker.test.mjs`（不需要摄像头或外部依赖）。
+算法测试：`node --test tests/*.test.mjs`（不需要摄像头或外部依赖）。
 
 GitHub Pages（启用后）：https://cying-95.github.io/shadow-pong/ 。Pages 当前部署内容取决于仓库配置；功能分支不一定自动部署。
